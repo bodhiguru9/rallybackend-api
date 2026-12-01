@@ -51,6 +51,9 @@ const INDEX_SPEC = {
     { key: { paymentId: 1 }, options: { unique: true } },
     { key: { stripePaymentIntentId: 1 }, options: { unique: true, sparse: true } },
     { key: { eventId: 1, status: 1 } },
+    // Organiser analytics queries $or:[{eventId:{$in}},{parentEventId:{$in}}]. An $or can
+    // only use indexes if EVERY branch is indexed; without this one it is a full scan.
+    { key: { parentEventId: 1, status: 1 } },
     { key: { userId: 1, promoCodeId: 1, status: 1 } }, // per-user promo usage count
   ],
 
@@ -160,6 +163,8 @@ const INDEX_SPEC = {
     { key: { paymentIntentId: 1 }, options: { sparse: true } },
     { key: { paymentId: 1 }, options: { sparse: true } },
     { key: { eventId: 1, status: 1 } },
+    // Pairs with { eventId, status } so organiser analytics' $or on eventId/parentEventId is indexed
+    { key: { parentEventId: 1, status: 1 } },
   ],
 
   eventJoinRequests: [

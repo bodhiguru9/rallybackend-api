@@ -278,10 +278,10 @@ async function playerDetails(promoCode, userId, now = new Date()) {
   const user = await db.collection('users').findOne({ _id: playerId }, { projection: { fullName: 1, communityName: 1, profilePic: 1 } });
 
   // Everything this player has done with this organiser (not just with this code)
-  const organiserEvents = await db.collection('events').find({ creatorId: organiserId }, { projection: { _id: 1 } }).toArray();
+  const organiserEvents = await db.collection('events').find({ $or: [{ creatorId: organiserId }, { creatorId: String(organiserId) }] }, { projection: { _id: 1 } }).toArray();
   const organiserEventIds = organiserEvents.map((e) => e._id);
   const [bookedCount, [spent]] = await Promise.all([
-    db.collection('bookings').countDocuments({ userId: playerId, eventId: { $in: organiserEventIds }, status: 'booked' }),
+    db.collection('bookings').countDocuments({ userId: playerId, eventId: { $in: [...organiserEventIds, ...organiserEventIds.map(String)] }, status: 'booked' }),
     db
       .collection('payments')
       .aggregate([
@@ -292,20 +292,22 @@ async function playerDetails(promoCode, userId, now = new Date()) {
   ]);
 
   // The event behind each redemption, with who else is going
-  const eventIds = [...new Set(redemptions.map((r) => String(r.eventId)))].map((id) => new ObjectId(id));
+  // Package uses have no event: they count in uses and saved, but get no event card
+  const eventRedemptions = redemptions.filter((r) => r.eventId);
+  const eventIds = [...new Set(eventRedemptions.map((r) => String(r.eventId)))].map((id) => new ObjectId(id));
   const events = await db.collection('events').find({ _id: { $in: eventIds } }).toArray();
   const eventById = new Map(events.map((e) => [String(e._id), e]));
   const attendeeBookings = await db
     .collection('bookings')
     .aggregate([
-      { $match: { eventId: { $in: eventIds }, status: 'booked' } },
+      { $match: { eventId: { $in: [...eventIds, ...eventIds.map(String)] }, status: 'booked' } },
       { $lookup: { from: collectionName('users'), localField: 'userId', foreignField: '_id', as: 'u' } },
       { $unwind: { path: '$u', preserveNullAndEmptyArrays: true } },
       { $project: { eventId: 1, occurrenceStart: 1, photo: '$u.profilePic' } },
     ])
     .toArray();
 
-  const eventsWithCode = redemptions.map((r) => {
+  const eventsWithCode = eventRedemptions.map((r) => {
     const event = eventById.get(String(r.eventId)) || {};
     const startKey = r.occurrenceStart ? new Date(r.occurrenceStart).getTime() : null;
     const going = attendeeBookings.filter(

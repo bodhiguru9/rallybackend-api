@@ -8,7 +8,7 @@ const { protect } = require('../../src/middleware/auth');
 const bookEvent = require('../../src/controllers/booking/bookEvent.controller');
 const { stripeWebhook } = require('../../src/controllers/payment/webhook.controller');
 const organiserRoutes = require('../../src/routes/organiser.routes');
-const { createOrganiser, createPlayer, createPaidEvent, createCode, tokenFor, col } = require('./helpers');
+const { createOrganiser, createPlayer, createPaidEvent, createCode, createLegacyCode, tokenFor, col } = require('./helpers');
 
 const app = express();
 app.post('/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
@@ -82,5 +82,29 @@ describe('organiser recent transactions with a promo code', () => {
     const analytics = await asOrganiser(organiser, '/analytics');
     const row = analytics.body.data.transactions.find((t) => t.paymentId === stored.paymentId);
     expect(shownPrice(row)).toBe(90);
+  });
+  it('a 100% promo booking is listed at 0, and adds nothing to the revenue totals', async () => {
+    const freeOrganiser = await createOrganiser('Free Booking Organiser');
+    const freeEvent = await createPaidEvent(freeOrganiser, { price: 2 });
+    const player = await createPlayer();
+    const promo = await createLegacyCode({ ownerId: freeOrganiser._id, discountValue: 100 });
+    const res = await book(player, freeEvent, [promo.code]);
+    expect([200, 201]).toContain(res.status);
+
+    const payment = await col('payments').findOne({ eventId: { $in: [freeEvent._id, freeEvent._id.toString()] } });
+    expect(payment).toMatchObject({ amount: 2, discountAmount: 2, finalAmount: 0 });
+
+    const analytics = await asOrganiser(freeOrganiser, '/analytics');
+    expect(analytics.status).toBe(200);
+    const row = analytics.body.data.transactions.find((t) => t.paymentId === payment.paymentId);
+    expect(row).toBeDefined();
+    expect(shownPrice(row)).toBe(0);
+    expect(analytics.body.data.revenue.total).toBe(0);
+    expect(analytics.body.data.bookings.totalRevenue).toBe(0);
+    expect(analytics.body.data.stats.totalRevenue).toBe(0);
+
+    const list = await asOrganiser(freeOrganiser, '/transactions');
+    const fromList = (list.body.data.transactions || list.body.data).find((t) => t.paymentId === payment.paymentId);
+    expect(shownPrice(fromList)).toBe(0);
   });
 });

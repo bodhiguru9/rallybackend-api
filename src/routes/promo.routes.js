@@ -25,6 +25,7 @@ router.put('/:id', protect, organiserOnly, organiserPromo.editCode);
 router.patch('/:id/status', protect, organiserOnly, organiserPromo.setStatus);
 router.delete('/:id', protect, organiserOnly, organiserPromo.archiveCode);
 router.get('/:id/purchases', protect, organiserOnly, organiserPromo.listPurchases);
+router.get('/:id/players/:userId', protect, organiserOnly, organiserPromo.getPlayerDetails);
 router.get('/:id/purchases/export', protect, organiserOnly, organiserPromo.exportPurchases);
 router.post('/:id/notify', protect, organiserOnly, organiserPromo.notifyFollowers);
 

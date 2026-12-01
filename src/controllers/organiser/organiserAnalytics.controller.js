@@ -248,7 +248,7 @@ const getOrganiserAnalytics = async (req, res, next) => {
       paymentsByEvent.get(key).push(p);
     }
 
-    const totalBookedRevenue = bookings.reduce((sum, booking) => sum + (booking.finalAmount || booking.amount || 0), 0);
+    const totalBookedRevenue = bookings.reduce((sum, booking) => sum + (booking.finalAmount ?? booking.amount ?? 0), 0);
     const bookingsByEvent = new Map();
     bookings.forEach((booking) => {
       const targetEvent = (booking.eventId && eventLookupMap.get(booking.eventId.toString())) ||
@@ -260,11 +260,11 @@ const getOrganiserAnalytics = async (req, res, next) => {
       }
       const entry = bookingsByEvent.get(key);
       entry.count += 1;
-      entry.revenue += booking.finalAmount || booking.amount || 0;
+      entry.revenue += booking.finalAmount ?? booking.amount ?? 0;
     });
 
     // Calculate total revenue
-    const totalRevenue = payments.reduce((sum, payment) => sum + (payment.finalAmount || payment.amount || 0), 0);
+    const totalRevenue = payments.reduce((sum, payment) => sum + (payment.finalAmount ?? payment.amount ?? 0), 0);
 
     // Categorize events by status
     const upcoming = [];
@@ -282,7 +282,7 @@ const getOrganiserAnalytics = async (req, res, next) => {
 
       // Calculate revenue and bookings for this event using pre-built Maps
       const eventPayments = paymentsByEvent.get(eventIdStr) || [];
-      const paymentRevenue = eventPayments.reduce((sum, p) => sum + (p.finalAmount || p.amount || 0), 0);
+      const paymentRevenue = eventPayments.reduce((sum, p) => sum + (p.finalAmount ?? p.amount ?? 0), 0);
       const bookingStats = bookingsByEvent.get(eventIdStr) || { count: 0, revenue: 0 };
       const countFromJoins = allCountMap.get(eventIdStr) || 0;
 
@@ -359,7 +359,7 @@ const getOrganiserAnalytics = async (req, res, next) => {
       const eventIdStr = event._id.toString();
       const bookingStats = bookingsByEvent.get(eventIdStr) || { count: 0, revenue: 0 };
       const paymentList = paymentsByEvent.get(eventIdStr) || [];
-      const paymentRevenue = paymentList.reduce((sum, p) => sum + (p.finalAmount || p.amount || 0), 0);
+      const paymentRevenue = paymentList.reduce((sum, p) => sum + (p.finalAmount ?? p.amount ?? 0), 0);
       const countFromJoins = allCountMap.get(eventIdStr) || 0;
 
       const eventRevenue = Math.max(bookingStats.revenue, paymentRevenue);
@@ -418,7 +418,7 @@ const getOrganiserAnalytics = async (req, res, next) => {
           revenueBySport[category] = 0;
         }
         const eventPayments = paymentsByEvent.get(event._id.toString()) || [];
-        const eventRevenue = eventPayments.reduce((sum, p) => sum + (p.finalAmount || p.amount || 0), 0);
+        const eventRevenue = eventPayments.reduce((sum, p) => sum + (p.finalAmount ?? p.amount ?? 0), 0);
         revenueBySport[category] += eventRevenue;
       }
     }

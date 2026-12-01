@@ -250,6 +250,126 @@ async function redemptionRows(match, { sort = { createdAt: -1 }, skip = 0, limit
   }));
 }
 
+const round2 = (n) => Math.round(((n || 0) + Number.EPSILON) * 100) / 100;
+
+/**
+ * One player's history with one code, for the organiser's "Player details" screen.
+ * Confirmed redemptions only (the same rule as the stats), and only this organiser's events and codes.
+ * Exposes name and photo only: no phone, email or gender (the Purchases list already carries those).
+ * Returns null when the player has no confirmed use of the code.
+ */
+async function playerDetails(promoCode, userId, now = new Date()) {
+  const db = getDB();
+  const playerId = toObjectId(userId);
+  if (!playerId) {
+    return null;
+  }
+  const organiserId = promoCode.ownerId;
+
+  const redemptions = await db
+    .collection('promoRedemptions')
+    .find({ promoCodeId: promoCode._id, userId: playerId, status: 'confirmed' })
+    .sort({ confirmedAt: -1 })
+    .toArray();
+  if (redemptions.length === 0) {
+    return null;
+  }
+
+  const user = await db.collection('users').findOne({ _id: playerId }, { projection: { fullName: 1, communityName: 1, profilePic: 1 } });
+
+  // Everything this player has done with this organiser (not just with this code)
+  const organiserEvents = await db.collection('events').find({ $or: [{ creatorId: organiserId }, { creatorId: String(organiserId) }] }, { projection: { _id: 1 } }).toArray();
+  const organiserEventIds = organiserEvents.map((e) => e._id);
+  const [bookedCount, [spent]] = await Promise.all([
+    db.collection('bookings').countDocuments({ userId: playerId, eventId: { $in: [...organiserEventIds, ...organiserEventIds.map(String)] }, status: 'booked' }),
+    db
+      .collection('payments')
+      .aggregate([
+        { $match: { userId: playerId, eventId: { $in: [...organiserEventIds, ...organiserEventIds.map(String)] }, status: 'success' } },
+        { $group: { _id: null, total: { $sum: { $subtract: [{ $ifNull: ['$finalAmount', 0] }, { $ifNull: ['$vatAmount', 0] }] } } } },
+      ])
+      .toArray(),
+  ]);
+
+  // The event behind each redemption, with who else is going
+  // Package uses have no event: they count in uses and saved, but get no event card
+  const eventRedemptions = redemptions.filter((r) => r.eventId);
+  const eventIds = [...new Set(eventRedemptions.map((r) => String(r.eventId)))].map((id) => new ObjectId(id));
+  const events = await db.collection('events').find({ _id: { $in: eventIds } }).toArray();
+  const eventById = new Map(events.map((e) => [String(e._id), e]));
+  const attendeeBookings = await db
+    .collection('bookings')
+    .aggregate([
+      { $match: { eventId: { $in: [...eventIds, ...eventIds.map(String)] }, status: 'booked' } },
+      { $lookup: { from: collectionName('users'), localField: 'userId', foreignField: '_id', as: 'u' } },
+      { $unwind: { path: '$u', preserveNullAndEmptyArrays: true } },
+      { $project: { eventId: 1, occurrenceStart: 1, photo: '$u.profilePic' } },
+    ])
+    .toArray();
+
+  const eventsWithCode = eventRedemptions.map((r) => {
+    const event = eventById.get(String(r.eventId)) || {};
+    const startKey = r.occurrenceStart ? new Date(r.occurrenceStart).getTime() : null;
+    const going = attendeeBookings.filter(
+      (b) => String(b.eventId) === String(r.eventId) && (startKey === null || !b.occurrenceStart || new Date(b.occurrenceStart).getTime() === startKey)
+    );
+    const start = r.occurrenceStart || event.eventDateTime || null;
+    const end = event.eventEndDateTime || null;
+    const over = new Date(end || start || now).getTime() < now.getTime();
+    const totalSpots = event.eventMaxGuest || 0;
+    return {
+      redemptionId: r.redemptionId,
+      eventId: event.eventId || r.parentEventId || null,
+      eventObjectId: String(r.eventId),
+      title: event.eventName || null,
+      image: (event.eventImages && event.eventImages[0]) || null,
+      sports: event.eventSports || [],
+      eventType: event.eventType || null,
+      start,
+      end,
+      location: event.eventLocation || null,
+      attendees: { count: going.length, totalSpots, photos: going.map((b) => b.photo).filter(Boolean).slice(0, 5) },
+      isFull: totalSpots > 0 && going.length >= totalSpots,
+      originalAmount: round2(r.originalAmount),
+      discountAmount: round2(r.discountAmount),
+      paidAmount: round2((r.originalAmount || 0) - (r.discountAmount || 0)),
+      appliedAt: r.confirmedAt || r.createdAt,
+      status: over ? 'attended' : 'upcoming',
+    };
+  });
+
+  // Other codes of this organiser the player has used, most recent first
+  const [other] = await db
+    .collection('promoRedemptions')
+    .find({ userId: playerId, organiserId, status: 'confirmed', promoCodeId: { $ne: promoCode._id } })
+    .sort({ confirmedAt: -1 })
+    .limit(1)
+    .toArray();
+  let alsoUsed = null;
+  if (other) {
+    const otherEvent = other.eventId ? await db.collection('events').findOne({ _id: other.eventId }, { projection: { eventName: 1 } }) : null;
+    alsoUsed = { code: other.codeSnapshot, eventName: (otherEvent && otherEvent.eventName) || null, date: other.occurrenceStart || other.confirmedAt || null };
+  }
+
+  return {
+    player: {
+      userId: String(playerId),
+      name: (user && (user.fullName || user.communityName)) || null,
+      photo: (user && user.profilePic) || null,
+      bookedEvents: bookedCount,
+      totalSpent: round2(spent && spent.total),
+    },
+    code: {
+      code: promoCode.code,
+      saved: round2(redemptions.reduce((sum, r) => sum + (r.discountAmount || 0), 0)),
+      uses: redemptions.length,
+      userUsageLimit: promoCode.userUsageLimit === undefined ? null : promoCode.userUsageLimit,
+    },
+    events: eventsWithCode,
+    alsoUsed,
+  };
+}
+
 module.exports = {
   findCode,
   computeState,
@@ -259,6 +379,7 @@ module.exports = {
   codeStats,
   summaryForCodeIds,
   groupedPurchases,
+  playerDetails,
   redemptionRows,
   escapeRegex,
   toObjectId,

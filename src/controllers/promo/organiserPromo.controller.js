@@ -173,6 +173,19 @@ const listPurchases = handle(async (req, res) => {
   res.json({ success: true, data: { purchases: rows, pagination: createPaginationResponse(total, page, perPage) } });
 });
 
+/** GET /:id/players/:userId -> one player's confirmed uses of this code, plus their history with this organiser */
+const getPlayerDetails = handle(async (req, res) => {
+  const code = await loadOwned(req, res);
+  if (!code) {
+    return;
+  }
+  const details = await queries.playerDetails(code, req.params.userId);
+  if (!details) {
+    return fail(res, 404, 'Player has not used this code', 'NOT_FOUND');
+  }
+  res.json({ success: true, data: details });
+});
+
 const CSV_HEADERS = [
   'Redemption', 'Status', 'Date', 'Player', 'Phone', 'Email', 'Gender', 'Booking', 'Event', 'Event name',
   'Occurrence', 'Original AED', 'Discount AED', 'Paid AED (excl. VAT)', 'VAT AED',
@@ -234,6 +247,7 @@ module.exports = {
   setStatus,
   archiveCode,
   listPurchases,
+  getPlayerDetails,
   exportPurchases,
   notifyFollowers,
 };

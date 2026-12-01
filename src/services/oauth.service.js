@@ -350,28 +350,30 @@ const oauthSignupLogin = async (provider, token, userData = {}) => {
     ],
   };
 
+  // OAuth providers don't give us gender or sports (and Apple may hide the name), so these
+  // stay empty for the user to fill in from Edit Profile rather than getting placeholders.
+  const emailPrefix = oauthData.email ? oauthData.email.split('@')[0] : null;
+  const fullName = userData.fullName?.trim() || oauthData.name || emailPrefix || null;
+  const sport1 = userData.sport1?.trim() || null;
+  const sport2 = userData.sport2?.trim() || null;
+  const sports = [sport1, sport2].filter(Boolean);
+
   // Add type-specific fields
   if (userData.userType === 'player') {
-    createData.fullName = userData.fullName || oauthData.name || 'User';
+    createData.fullName = fullName;
     createData.dob = userData.dob ? new Date(userData.dob) : null;
     createData.gender = userData.gender ? userData.gender.toLowerCase() : null;
-    // For OAuth, sports can be optional - user can update later
-    createData.sport1 = userData.sport1 ? userData.sport1.trim() : 'General';
-    createData.sport2 = userData.sport2 ? userData.sport2.trim() : 'General';
-    createData.sports = userData.sport1 && userData.sport2
-      ? [userData.sport1.trim(), userData.sport2.trim()]
-      : ['General', 'General'];
+    createData.sport1 = sport1;
+    createData.sport2 = sport2;
+    createData.sports = sports;
   } else if (userData.userType === 'organiser') {
-    createData.fullName = userData.fullName || oauthData.name || 'User';
+    createData.fullName = fullName;
     createData.yourBest = userData.yourBest ? userData.yourBest.toLowerCase() : 'organiser';
-    createData.communityName = userData.communityName ? userData.communityName.trim() : oauthData.name || 'Community';
+    createData.communityName = userData.communityName?.trim() || oauthData.name || null;
     createData.yourCity = userData.yourCity ? userData.yourCity.trim() : null;
-    // For OAuth, sports can be optional - user can update later
-    createData.sport1 = userData.sport1 ? userData.sport1.trim() : 'General';
-    createData.sport2 = userData.sport2 ? userData.sport2.trim() : 'General';
-    createData.sports = userData.sport1 && userData.sport2
-      ? [userData.sport1.trim(), userData.sport2.trim()]
-      : ['General', 'General'];
+    createData.sport1 = sport1;
+    createData.sport2 = sport2;
+    createData.sports = sports;
     createData.bio = userData.bio ? userData.bio.trim() : null;
     createData.instagramLink = userData.instagramLink ? userData.instagramLink.trim() : null;
     createData.profileVisibility = userData.profileVisibility

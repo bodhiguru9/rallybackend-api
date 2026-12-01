@@ -132,6 +132,9 @@ const updateUser = async (req, res, next) => {
       delete updateData.eventsCreated; // Events created count is managed by event system
       delete updateData.totalAttendees; // Total attendees count is managed by event system
       delete updateData.followingCount; // Following count is managed by follow system
+      delete updateData.whatsappGroups; // Managed only via /:id/whatsapp-groups (link validation)
+      delete updateData.sponsors; // Managed only via /:id/sponsors (validation)
+      delete updateData.snaps; // Managed only via /:id/snaps
 
       // Update user
       const updated = await User.updateById(userId, updateData);

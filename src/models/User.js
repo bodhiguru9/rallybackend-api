@@ -49,6 +49,10 @@ class User {
     if (data.userType === 'organiser') {
       // Array of { id, url, createdAt }, newest first, max MAX_SNAPS
       this.snaps = data.snaps || [];
+      // Array of { id, name, link, createdAt }. Private: served only via the
+      // authenticated /whatsapp-groups endpoint (invite links are access tokens).
+      this.whatsappGroups = data.whatsappGroups || [];
+      this.sponsors = data.sponsors || []; // served only via the authenticated /sponsors endpoint
       this.fullName = data.fullName;
       this.yourBest = data.yourBest; // 'Organiser', 'coach', 'club'
       this.communityName = data.communityName;

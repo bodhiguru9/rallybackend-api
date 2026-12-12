@@ -16,6 +16,14 @@ const getUserJoinedEventsController = require('../controllers/user/getUserJoined
 const getSnapsController = require('../controllers/user/getSnaps.controller');
 const addSnapController = require('../controllers/user/addSnap.controller');
 const deleteSnapController = require('../controllers/user/deleteSnap.controller');
+const getWhatsappGroupsController = require('../controllers/user/getWhatsappGroups.controller');
+const addWhatsappGroupController = require('../controllers/user/addWhatsappGroup.controller');
+const updateWhatsappGroupController = require('../controllers/user/updateWhatsappGroup.controller');
+const deleteWhatsappGroupController = require('../controllers/user/deleteWhatsappGroup.controller');
+const getSponsorsController = require('../controllers/user/getSponsors.controller');
+const addSponsorController = require('../controllers/user/addSponsor.controller');
+const updateSponsorController = require('../controllers/user/updateSponsor.controller');
+const deleteSponsorController = require('../controllers/user/deleteSponsor.controller');
 const { updatePushToken } = require('../controllers/user/updatePushToken.controller');
 
 /**
@@ -385,6 +393,30 @@ router.get('/player/:userId/events', getUserJoinedEventsController.getUserJoined
 router.get('/:id/snaps', optionalAuth, getSnapsController.getSnaps);
 router.post('/:id/snaps', protect, addSnapController.addSnap);
 router.delete('/:id/snaps/:snapId', protect, deleteSnapController.deleteSnap);
+
+/**
+ * ORGANISER WHATSAPP GROUPS
+ * GET    /api/users/:id/whatsapp-groups            (authenticated; invite links are access tokens)
+ * POST   /api/users/:id/whatsapp-groups            body: { name, link }   (owner organiser)
+ * PATCH  /api/users/:id/whatsapp-groups/:groupId   body: { name?, link? } (owner organiser)
+ * DELETE /api/users/:id/whatsapp-groups/:groupId                          (owner organiser)
+ */
+router.get('/:id/whatsapp-groups', protect, getWhatsappGroupsController.getWhatsappGroups);
+router.post('/:id/whatsapp-groups', protect, addWhatsappGroupController.addWhatsappGroup);
+router.patch('/:id/whatsapp-groups/:groupId', protect, updateWhatsappGroupController.updateWhatsappGroup);
+router.delete('/:id/whatsapp-groups/:groupId', protect, deleteWhatsappGroupController.deleteWhatsappGroup);
+
+/**
+ * ORGANISER SPONSORS
+ * GET    /api/users/:id/sponsors                (authenticated; may contain discount codes)
+ * POST   /api/users/:id/sponsors                body: { title, instagram?, description?, image? } (owner organiser)
+ * PATCH  /api/users/:id/sponsors/:sponsorId     (owner organiser)
+ * DELETE /api/users/:id/sponsors/:sponsorId     (owner organiser)
+ */
+router.get('/:id/sponsors', protect, getSponsorsController.getSponsors);
+router.post('/:id/sponsors', protect, addSponsorController.addSponsor);
+router.patch('/:id/sponsors/:sponsorId', protect, updateSponsorController.updateSponsor);
+router.delete('/:id/sponsors/:sponsorId', protect, deleteSponsorController.deleteSponsor);
 
 /**
  * GET USER PROFILE BY ID

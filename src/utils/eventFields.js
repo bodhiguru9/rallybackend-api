@@ -46,6 +46,40 @@ const calculateEventStatus = (eventDateTime, eventEndDateTime) => {
  * Process event data from request body
  * Handles field extraction, trimming, type conversion, and default values
  */
+/**
+ * eventLatitude / eventLongitude / eventPlaceId from a request body (multipart forms send strings).
+ * Returns {} unless both coordinates are real numbers in range; (0, 0) is the app's "not looked up
+ * yet" placeholder and is ignored. Google's terms allow keeping coordinates for 30 days, so the time
+ * they were saved is kept too (eventCoordinatesUpdatedAt) for a refresh by place id.
+ */
+const parseEventCoordinates = (reqBody) => {
+  const toNumber = (v) => (v === undefined || v === null || String(v).trim() === '' ? NaN : Number(v));
+  const lat = toNumber(reqBody.eventLatitude);
+  const lng = toNumber(reqBody.eventLongitude);
+  const valid = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+  if (!valid) return {};
+  const placeId = typeof reqBody.eventPlaceId === 'string' ? reqBody.eventPlaceId.trim() : '';
+  return {
+    eventLatitude: lat,
+    eventLongitude: lng,
+    ...(/^[\w-]{10,300}$/.test(placeId) ? { eventPlaceId: placeId } : {}),
+    eventCoordinatesUpdatedAt: new Date(),
+  };
+};
+
+/**
+ * When an update changes the location text but sends no new map position, the stored position
+ * would still point at the old venue (the app's map prefers it over the address). Returns the
+ * fields to clear in that case, otherwise {}.
+ */
+const coordinatesToClear = (stored, updateData) => {
+  if (updateData.eventLocation === undefined || updateData.eventLatitude !== undefined) return {};
+  if (typeof stored.eventLatitude !== 'number') return {};
+  const same = String(stored.eventLocation || '').trim() === String(updateData.eventLocation || '').trim();
+  if (same) return {};
+  return { eventLatitude: null, eventLongitude: null, eventPlaceId: null, eventCoordinatesUpdatedAt: null };
+};
+
 const processEventData = (reqBody, organiserData = {}) => {
   // Parse eventDateTime
   const eventDateTime = reqBody.eventDateTime ? new Date(reqBody.eventDateTime) : null;
@@ -118,7 +152,11 @@ const processEventData = (reqBody, organiserData = {}) => {
     
     // Location
     eventLocation: reqBody.eventLocation ? reqBody.eventLocation.trim() : null,
-    
+    // Map position of the venue, sent by the app when the organiser picks a place. Only present when
+    // valid, so an update that does not send it leaves the stored position alone. The WhatsApp bot
+    // uses these for "near me" distances.
+    ...parseEventCoordinates(reqBody),
+
     // Details
     eventDescription: reqBody.eventDescription ? reqBody.eventDescription.trim() : null,
     
@@ -294,6 +332,9 @@ const formatEventResponse = (event) => {
     eventEndDateTime: eventEndDateTime,
     eventFrequency: event.eventFrequency || [],
     eventLocation: event.eventLocation || null,
+    eventLatitude: typeof event.eventLatitude === 'number' ? event.eventLatitude : null,
+    eventLongitude: typeof event.eventLongitude === 'number' ? event.eventLongitude : null,
+    eventPlaceId: event.eventPlaceId || null,
     eventDescription: event.eventDescription || null,
     eventGender: event.eventGender || null,
     eventSportsLevel: event.eventSportsLevel || null,
@@ -444,6 +485,9 @@ const getEventFieldNames = () => {
     'eventDateTime',
     'eventFrequency', // Array of frequency values (optional)
     'eventLocation',
+    'eventLatitude',
+    'eventLongitude',
+    'eventPlaceId',
     'eventDescription',
     'eventGender',
     'eventSportsLevel',
@@ -537,6 +581,7 @@ const validateEventImages = (eventImages) => {
 
 module.exports = {
   processEventData,
+  coordinatesToClear,
   formatEventResponse,
   buildEventQuery,
   getEventFieldNames,

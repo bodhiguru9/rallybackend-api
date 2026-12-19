@@ -26,6 +26,13 @@ class Event {
     this.eventEndDateTime = data.eventEndDateTime || null; // End date/time (optional)
     this.eventFrequency = data.eventFrequency || []; // Array of frequency values (optional)
     this.eventLocation = data.eventLocation || null; // Event location
+    // Map position of the venue (set only when the app sent one; see parseEventCoordinates in utils/eventFields.js)
+    if (typeof data.eventLatitude === 'number' && typeof data.eventLongitude === 'number') {
+      this.eventLatitude = data.eventLatitude;
+      this.eventLongitude = data.eventLongitude;
+      if (data.eventPlaceId) this.eventPlaceId = data.eventPlaceId;
+      this.eventCoordinatesUpdatedAt = data.eventCoordinatesUpdatedAt || new Date();
+    }
     this.eventDescription = data.eventDescription || null; // Event description/details
     this.eventGender = data.eventGender || null; // Gender restriction ('male', 'female', 'all', null)
     this.eventSportsLevel = data.eventSportsLevel || null; // Sports level (e.g., "beginner", "intermediate", "advanced", null)

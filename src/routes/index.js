@@ -26,6 +26,7 @@ const cardRoutes = require('./card.routes');
 const appConfigRoutes = require('./appConfig.routes');
 const adminRoutes = require('./admin.routes');
 const adsRoutes = require('./ads.routes');
+const whatsappBotRoutes = require('./whatsappBot.routes');
 // const productRoutes = require('./product.routes');
 
 // Route definitions
@@ -53,6 +54,7 @@ router.use('/notifications', notificationRoutes);
 router.use('/upload', uploadRoutes);
 router.use('/admin', adminRoutes);
 router.use('/ads', adsRoutes);
+router.use('/whatsapp', whatsappBotRoutes);
 // router.use('/products', productRoutes);
 
 module.exports = router;

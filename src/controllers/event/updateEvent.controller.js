@@ -3,7 +3,7 @@ const User = require('../../models/User');
 const { validateEvent } = require('../../validators/event.validator');
 const { uploadEventMedia } = require('../../middleware/eventUpload');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
-const { processEventData, formatEventResponse } = require('../../utils/eventFields');
+const { processEventData, formatEventResponse, coordinatesToClear } = require('../../utils/eventFields');
 const { applyEventSelections } = require('../../utils/eventSelections');
 const fs = require('fs');
 const path = require('path');
@@ -110,7 +110,11 @@ const updateEvent = async (req, res, next) => {
           updateData[key] = processedData[key];
         }
       });
-      
+      // New map position: remember when it was saved (see parseEventCoordinates)
+      if (updateData.eventLatitude !== undefined) updateData.eventCoordinatesUpdatedAt = processedData.eventCoordinatesUpdatedAt;
+      // A moved venue with no new position must not keep the old pin
+      Object.assign(updateData, coordinatesToClear(event, updateData));
+
       // Handle eventSports separately (can be array or string)
       if (req.body.eventSports !== undefined) {
         updateData.eventSports = Array.isArray(req.body.eventSports) 

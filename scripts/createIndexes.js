@@ -212,6 +212,12 @@ const INDEX_SPEC = {
   otpStore: [
     { key: { _expireAt: 1 }, options: { expireAfterSeconds: 0 } },
   ],
+
+  // WhatsApp events bot conversation state (keyed by hashed phone). Expiry is enforced in
+  // services/whatsappBot/state.js; TTL is background cleanup of idle conversations.
+  whatsappBotSessions: [
+    { key: { _expireAt: 1 }, options: { expireAfterSeconds: 0 } },
+  ],
 };
 
 const describe = (key) => JSON.stringify(key);

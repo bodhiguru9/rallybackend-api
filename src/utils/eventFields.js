@@ -155,6 +155,12 @@ const processEventData = (reqBody, organiserData = {}) => {
     
     // Total attend number (defaults to 0)
     eventTotalAttendNumber: reqBody.eventTotalAttendNumber ? parseInt(reqBody.eventTotalAttendNumber) : 0,
+
+    // Sponsors and WhatsApp groups to display, already validated by applyEventSelections.
+    // Left undefined when not sent: an update must not touch them, and a missing
+    // whatsappGroupIds means "show all groups".
+    sponsorIds: reqBody.sponsorIds,
+    whatsappGroupIds: reqBody.whatsappGroupIds,
     
     // Timestamps
     createdAt: createdAt,
@@ -311,6 +317,8 @@ const formatEventResponse = (event) => {
 
     eventStatus: eventStatus,
     eventTotalAttendNumber: event.eventTotalAttendNumber || 0,
+    sponsorIds: event.sponsorIds || [],
+    whatsappGroupIds: event.whatsappGroupIds ?? null,
     createdAt: event.createdAt ? (event.createdAt instanceof Date ? event.createdAt : new Date(event.createdAt)) : new Date(),
     updatedAt: event.updatedAt ? (event.updatedAt instanceof Date ? event.updatedAt : new Date(event.updatedAt)) : new Date(),
   };

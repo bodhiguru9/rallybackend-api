@@ -412,7 +412,7 @@ router.delete('/:id/whatsapp-groups/:groupId', protect, deleteWhatsappGroupContr
 /**
  * ORGANISER SPONSORS
  * GET    /api/users/:id/sponsors                (authenticated; may contain discount codes)
- * POST   /api/users/:id/sponsors                body: { title, instagram?, description?, image? } (owner organiser)
+ * POST   /api/users/:id/sponsors                body: { title, instagram?, description?, link?, image? } (owner organiser)
  * PATCH  /api/users/:id/sponsors/:sponsorId     (owner organiser)
  * DELETE /api/users/:id/sponsors/:sponsorId     (owner organiser)
  */

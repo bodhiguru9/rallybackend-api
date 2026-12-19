@@ -9,6 +9,7 @@ const { validateEvent, validateEventFilters } = require('../../validators/event.
 const { uploadEventMedia } = require('../../middleware/eventUpload');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
 const { processEventData, formatEventResponse, calculateEventStatus } = require('../../utils/eventFields');
+const { applyEventSelections, resolveEventSponsors } = require('../../utils/eventSelections');
 const fs = require('fs');
 const EventJoinRequest = require('../../models/EventJoinRequest');
 const { getDB } = require('../../config/database');
@@ -60,6 +61,15 @@ const createEvent = async (req, res, next) => {
         return res.status(400).json({
           success: false,
           error: validation.errors,
+        });
+      }
+
+      // Sponsors / WhatsApp groups to show on this event: must be the organiser's own, max 2 each
+      const selectionError = applyEventSelections(req.body, user);
+      if (selectionError) {
+        return res.status(400).json({
+          success: false,
+          error: selectionError,
         });
       }
 
@@ -613,6 +623,7 @@ const getEventDetails = async (req, res, next) => {
       approvalRequired,
       approvalStatus: approvalRequired ? 'required' : 'not_required',
       creator: creatorData,
+      sponsors: resolveEventSponsors(event, creator),
       participants: participants,
       participantsCount: participantsCount,
       waitlist: waitlist,

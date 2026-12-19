@@ -4,6 +4,7 @@ const { validateEvent } = require('../../validators/event.validator');
 const { uploadEventMedia } = require('../../middleware/eventUpload');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
 const { processEventData, formatEventResponse } = require('../../utils/eventFields');
+const { applyEventSelections } = require('../../utils/eventSelections');
 const fs = require('fs');
 const path = require('path');
 const { getDB } = require('../../config/database');
@@ -92,6 +93,14 @@ const updateEvent = async (req, res, next) => {
         organiserData.profilePic = currentOrganiser.profilePic;
       }
       
+      const selectionError = applyEventSelections(req.body, currentOrganiser);
+      if (selectionError) {
+        return res.status(400).json({
+          success: false,
+          error: selectionError,
+        });
+      }
+
       const processedData = processEventData(req.body, organiserData);
       const updateData = {};
       

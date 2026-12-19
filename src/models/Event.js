@@ -47,6 +47,9 @@ class Event {
     this.eventCreatorEmail = data.eventCreatorEmail; // Organiser's email
     this.eventCreatorProfilePic = data.eventCreatorProfilePic; // Organiser's profile picture
     this.eventTotalAttendNumber = data.eventTotalAttendNumber || 0; // Current attendees
+    this.sponsorIds = data.sponsorIds || []; // Ids of the organiser's sponsors shown on this event (max 2)
+    // Ids of the organiser's WhatsApp groups shown after booking (max 2). null = show all, [] = show none.
+    this.whatsappGroupIds = data.whatsappGroupIds ?? null;
     this.createdAt = data.createdAt || new Date();
     this.updatedAt = data.updatedAt || new Date();
   }
@@ -111,6 +114,8 @@ class Event {
       eventCreatorEmail: event.eventCreatorEmail,
       eventCreatorProfilePic: event.eventCreatorProfilePic,
       eventTotalAttendNumber: event.eventTotalAttendNumber,
+      sponsorIds: event.sponsorIds,
+      whatsappGroupIds: event.whatsappGroupIds,
       createdAt: event.createdAt,
       updatedAt: event.updatedAt,
     };

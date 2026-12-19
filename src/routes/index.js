@@ -25,6 +25,7 @@ const bookingRoutes = require('./booking.routes');
 const cardRoutes = require('./card.routes');
 const appConfigRoutes = require('./appConfig.routes');
 const adminRoutes = require('./admin.routes');
+const adsRoutes = require('./ads.routes');
 // const productRoutes = require('./product.routes');
 
 // Route definitions
@@ -51,6 +52,7 @@ router.use('/event-block', eventBlockRoutes);
 router.use('/notifications', notificationRoutes);
 router.use('/upload', uploadRoutes);
 router.use('/admin', adminRoutes);
+router.use('/ads', adsRoutes);
 // router.use('/products', productRoutes);
 
 module.exports = router;

@@ -34,6 +34,7 @@ const addSponsor = async (req, res, next) => {
       title: value.title,
       instagram: value.instagram || null,
       description: value.description || null,
+      link: value.link || null,
       image: value.image || null,
       createdAt: new Date(),
     };

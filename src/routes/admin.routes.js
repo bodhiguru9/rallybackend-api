@@ -19,6 +19,7 @@ const { listAllEvents, getEventDetails } = require('../controllers/admin/events.
 const { searchUsers, deleteUser } = require('../controllers/admin/userSearch.controller');
 const { createUser } = require('../controllers/admin/createUser.controller');
 const adminPromo = require('../controllers/admin/adminPromo.controller');
+const adminAds = require('../controllers/admin/ads.controller');
 const { getAdminUsers } = require('../controllers/user/getAllUsers.controller');
 
 router.use(adminKeyAuth, adminAudit);
@@ -176,5 +177,24 @@ router.get('/promo-codes/:id/purchases/export', adminPromo.exportPurchases);
  * Redemption tracking feed (every row has bookingId, paymentId and stripePaymentIntentId for joins).
  */
 router.get('/promo-redemptions', adminPromo.listRedemptions);
+
+/**
+ * FEATURED ADS (Rally-managed ad cards in the app's Featured Events carousel).
+ *
+ * GET    /api/admin/ads?status=live|scheduled|paused|expired|archived&page=&perPage=
+ * POST   /api/admin/ads                 body: see src/utils/ads.js (validateAd)
+ * GET    /api/admin/ads/:id
+ * PUT    /api/admin/ads/:id             partial update
+ * PATCH  /api/admin/ads/:id/status      body: { isActive: boolean }
+ * DELETE /api/admin/ads/:id             archive
+ * POST   /api/admin/ads/image           multipart, field "image" (jpg/png/webp, 5MB) -> { url }
+ */
+router.post('/ads/image', adminAds.uploadImage);
+router.get('/ads', adminAds.listAds);
+router.post('/ads', adminAds.createAd);
+router.get('/ads/:id', adminAds.getAd);
+router.put('/ads/:id', adminAds.editAd);
+router.patch('/ads/:id/status', adminAds.setStatus);
+router.delete('/ads/:id', adminAds.archiveAd);
 
 module.exports = router;

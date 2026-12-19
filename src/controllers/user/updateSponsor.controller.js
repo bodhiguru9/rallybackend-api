@@ -23,7 +23,7 @@ const updateSponsor = async (req, res, next) => {
     }
 
     const set = {};
-    ['title', 'instagram', 'description', 'image'].forEach((field) => {
+    ['title', 'instagram', 'description', 'link', 'image'].forEach((field) => {
       if (value[field] !== undefined) {set[`sponsors.$.${field}`] = value[field];}
     });
     set['sponsors.$.updatedAt'] = new Date();

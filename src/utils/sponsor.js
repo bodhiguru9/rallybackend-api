@@ -6,13 +6,25 @@ const { isRouteOwner, ownerFilter } = require('./whatsappGroup');
 const INSTAGRAM_HANDLE_REGEX = /^[A-Za-z0-9._]{1,30}$/;
 const MAX_SPONSOR_TITLE_LENGTH = 80;
 const MAX_SPONSOR_DESCRIPTION_LENGTH = 200;
+const MAX_SPONSOR_LINK_LENGTH = 500;
 const MAX_SPONSORS = 5; // Matches the Figma copy "You can add up to 5 Sponsors"
+
+const isValidSponsorLink = (link) => {
+  if (link.length > MAX_SPONSOR_LINK_LENGTH || /\s/.test(link)) {return false;}
+  try {
+    const url = new URL(link);
+    return url.protocol === 'https:' && url.hostname.includes('.') && !url.username && !url.password;
+  } catch (e) {
+    return false;
+  }
+};
 
 /**
  * Validate and normalise a sponsor payload.
  * - title: required
  * - instagram: optional handle (a leading "@" is accepted and stripped); '' / null clears it
  * - description: optional; '' / null clears it
+ * - link: optional https:// URL opened when a player taps the sponsor; '' / null clears it
  * - image: optional S3 URL owned by the user (from POST /api/upload/snaps); '' / null clears it
  * @param {object} body
  * @param {{partial?: boolean, user?: {userId?: any, id?: any}}} [opts] partial=true allows omitting fields (PATCH)
@@ -55,6 +67,16 @@ const validateSponsor = (body = {}, { partial = false, user } = {}) => {
       value.description = description || null;
     } else {
       return { error: 'Description is invalid' };
+    }
+  }
+
+  if (body.link !== undefined) {
+    if (body.link === null || body.link === '') {
+      value.link = null;
+    } else if (typeof body.link === 'string' && isValidSponsorLink(body.link.trim())) {
+      value.link = body.link.trim();
+    } else {
+      return { error: 'Link must be a valid https:// address' };
     }
   }
 

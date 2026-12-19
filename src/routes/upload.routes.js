@@ -7,7 +7,7 @@ const {
 const { protect } = require('../middleware/auth');
 const crypto = require('crypto');
 const path = require('path');
-const { MAX_SNAP_BYTES, MAX_SNAPS, SNAP_ALLOWED_MIME } = require('../constants/snaps');
+const { MAX_SNAP_BYTES, MAX_SNAPS, MAX_LOGO_BYTES, SNAP_ALLOWED_MIME } = require('../constants/snaps');
 const { s3Client, S3_CONFIG } = require('../config/s3');
 const { DeleteObjectCommand } = require('@aws-sdk/client-s3');
 
@@ -285,9 +285,9 @@ router.post('/media', protect, createS3Upload({
  * Upload snaps (images only, max 10)
  * POST /api/upload/snaps
  */
-router.post('/snaps', protect, createS3Upload({
+const userImageUpload = (maxSize) => createS3Upload({
   folder: 'snaps', // overwritten by keyGenerator anyway
-  maxSize: MAX_SNAP_BYTES,
+  maxSize,
   fileType: 'image', // basic image filter
   fieldName: 'images',
   keyGenerator: (req, file, cb) => {
@@ -297,7 +297,9 @@ router.post('/snaps', protect, createS3Upload({
     cb(null, `snaps/${userId}/${uuid}${ext}`);
   },
   cacheControl: 'public, max-age=31536000, immutable'
-}).array('images', MAX_SNAPS), async (req, res) => {
+});
+
+const handleUserImageUpload = async (req, res) => {
   try {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ success: false, error: 'No image files provided' });
@@ -366,6 +368,14 @@ router.post('/snaps', protect, createS3Upload({
       error: error.message || 'Failed to upload snaps',
     });
   }
-});
+};
+
+router.post('/snaps', protect, userImageUpload(MAX_SNAP_BYTES).array('images', MAX_SNAPS), handleUserImageUpload);
+
+/**
+ * Upload a sponsor or WhatsApp group logo (one image, 5MB max). Response is the same as /snaps.
+ * POST /api/upload/logo
+ */
+router.post('/logo', protect, userImageUpload(MAX_LOGO_BYTES).array('images', 1), handleUserImageUpload);
 
 module.exports = router;

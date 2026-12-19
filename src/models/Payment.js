@@ -12,6 +12,7 @@ class Payment {
     this.organiserId = data.organiserId || null;
     this.type = data.type || (data.packageId ? 'package' : 'event');
     this.bookingId = data.bookingId || null;
+    this.kind = data.kind === 'addon' ? 'addon' : 'primary'; // 'addon' = paid for guests added after booking
     this.purchaseId = data.purchaseId || null;
     this.occurrenceStart = data.occurrenceStart || null;
     this.occurrenceEnd = data.occurrenceEnd || null;
@@ -157,8 +158,10 @@ class Payment {
     const query = this.buildQuery(paymentId);
     if (!query) return null;
 
-    // Only transition from a non-success status → success
-    query.status = { $ne: 'success' };
+    // Only transition from a not-yet-paid status → success. A refunded payment must never be claimed again:
+    // re-claiming it (a Stripe webhook retry or a late verify after an automatic refund) flipped it back to
+    // 'success', which re-ran the post-payment side effects and counted the refunded money as revenue.
+    query.status = { $nin: ['success', 'refunded'] };
 
     const updateData = {
       status: 'success',
@@ -194,6 +197,40 @@ class Payment {
     };
 
     const result = await paymentsCollection.updateOne(query, { $set: updateData });
+    return result.modifiedCount > 0;
+  }
+
+  /**
+   * Record a refund for ONE guest of a booking without closing the payment: the payment stays 'success'
+   * (the rest of the party is still paid for), `refundAmount` accumulates and each refund is appended to
+   * `partialRefunds` so every Stripe refund id is traceable. Pass refundId=null for a no-refund removal.
+   */
+  static async recordPartialRefund(paymentId, entry = {}) {
+    const db = getDB();
+    const query = this.buildQuery(paymentId);
+    if (!query) return false;
+
+    const amount = Number(entry.refundAmount || 0);
+    const result = await db.collection('payments').updateOne(query, {
+      $inc: { refundAmount: amount, vatRetained: Number(entry.vatRetained || 0) },
+      $push: {
+        partialRefunds: {
+          guestId: entry.guestId || null,
+          refundId: entry.refundId || null,
+          refundStatus: entry.refundStatus || (entry.refundId ? 'succeeded' : 'not_eligible'),
+          refundAmount: amount,
+          vatRetained: Number(entry.vatRetained || 0),
+          reason: entry.reason || null,
+          removedBy: entry.removedBy || null,
+          at: new Date(),
+        },
+      },
+      $set: {
+        refundStatus: entry.refundId ? 'partial' : (entry.refundStatus || 'not_eligible'),
+        refundReason: entry.reason || null,
+        updatedAt: new Date(),
+      },
+    });
     return result.modifiedCount > 0;
   }
 

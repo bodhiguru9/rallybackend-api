@@ -5,7 +5,8 @@ const Notification = require('../../models/Notification');
 const Booking = require('../../models/Booking');
 const Payment = require('../../models/Payment');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
-const { calculateRefundWithoutVat } = require('../../utils/refundHelper');
+const { calculatePrimaryRefund } = require('../../utils/refundHelper');
+const addGuestsService = require('../../services/addGuests.service');
 const { sendPlayerCancelledBookingNotification } = require('../../services/eventNotification.service');
 
 /**
@@ -153,6 +154,14 @@ const removePlayer = async (req, res, next) => {
           cancelledAt: new Date(),
         });
 
+        // Guests the player added after booking were paid separately: void / refund each add-on too
+        // (organiser removal always refunds paid add-ons; 5 percent VAT is kept). The join is already gone.
+        try {
+          await addGuestsService.cancelAddOns({ primary: removedBooking, event, mode: 'organiser' });
+        } catch (addOnErr) {
+          console.error('[REMOVE-PLAYER] Error cancelling add-on bookings:', addOnErr.message);
+        }
+
         // Attempt Stripe refund if this was a paid booking
         let refundMessage = null;
         const targetDate = queryOccurrenceStart || event.eventDateTime || event.gameStartDate;
@@ -170,19 +179,19 @@ const removePlayer = async (req, res, next) => {
             }
 
             if (payment && payment.status === 'success' && payment.stripePaymentIntentId) {
-              const { refundAmount, vatAmount, refundAmountInCents } = calculateRefundWithoutVat(payment, removedBooking);
+              const { refundAmount, vatAmount, refundAmountInCents, refundAmountTotal, idempotencyKey } = calculatePrimaryRefund(payment, removedBooking);
 
               if (refundAmountInCents > 0) {
                 const refund = await stripe.refunds.create({
                   payment_intent: payment.stripePaymentIntentId,
                   amount: refundAmountInCents,
                 }, {
-                  idempotencyKey: `refund_${payment.stripePaymentIntentId}`,
+                  idempotencyKey,
                 });
                 await Payment.markRefunded(payment.paymentId || payment._id, {
                   refundId: refund.id,
                   refundStatus: refund.status || 'succeeded',
-                  refundAmount: refundAmount,
+                  refundAmount: refundAmountTotal,
                   vatRetained: vatAmount,
                   refundedAt: new Date(),
                   refundReason: 'Removed by organiser (5% VAT is non-refundable)',

@@ -165,6 +165,17 @@ const INDEX_SPEC = {
     { key: { eventId: 1, status: 1 } },
     // Pairs with { eventId, status } so organiser analytics' $or on eventId/parentEventId is indexed
     { key: { parentEventId: 1, status: 1 } },
+    // Add-on bookings (guests added after booking) by their primary booking: cancel / removal / details lookups
+    { key: { parentBookingId: 1, status: 1 }, options: { partialFilterExpression: { kind: 'addon' } } },
+  ],
+
+  // Organiser approvals for guests added after booking
+  guestAddRequests: [
+    { key: { eventId: 1, status: 1, createdAt: -1 } },
+    { key: { userId: 1, eventId: 1, occurrenceStart: 1, status: 1 } },
+    { key: { expiresAt: 1, status: 1 } },
+    // one open request per player + occurrence (isOpen is true only while pending/accepted)
+    { key: { userId: 1, eventId: 1, occurrenceStart: 1 }, options: { unique: true, partialFilterExpression: { isOpen: true } } },
   ],
 
   eventJoinRequests: [

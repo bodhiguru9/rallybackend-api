@@ -9,6 +9,7 @@ const User = require('../../models/User');
 const Notification = require('../../models/Notification');
 const { findEventById } = require('../../utils/eventHelper');
 const EventJoinRequest = require('../../models/EventJoinRequest');
+const addGuestsService = require('../../services/addGuests.service');
 const { getDB } = require('../../config/database');
 const { ObjectId } = require('mongodb');
 const { 
@@ -104,6 +105,12 @@ const handlePaymentIntentSucceeded = async (paymentIntent) => {
 
   if (!claimed) {
     console.log(`⚠️ [DUPLICATE IGNORED] Webhook ignored for PI: ${payment_intent_id} (already claimed by verify)`);
+    // Guests added after booking: the claim winner may have crashed before adding the seats. Re-applying is
+    // idempotent (seats are added once per booking), so Stripe's webhook retry heals it.
+    const claimedBooking = await Booking.findByPaymentIntentId(payment_intent_id);
+    if (claimedBooking && claimedBooking.kind === 'addon' && claimedBooking.status === 'pending') {
+      await addGuestsService.confirmAddOn(claimedBooking._id);
+    }
     return;
   }
 
@@ -157,6 +164,15 @@ const handlePaymentIntentSucceeded = async (paymentIntent) => {
     } catch (packageErr) {
       console.error('Webhook: Error processing package purchase:', packageErr);
     }
+    return;
+  }
+
+  // Guests added after booking: the player already has a join, so this must NOT go through EventJoin.join
+  // (it would throw "Already joined" and leave a paid booking pending with no seats added).
+  const addonBooking = await Booking.findByPaymentIntentId(payment_intent_id);
+  if (addonBooking && addonBooking.kind === 'addon') {
+    const outcome = await addGuestsService.confirmAddOn(addonBooking._id);
+    console.log(`Webhook: add-on ${addonBooking.bookingId} -> ${outcome.result}`);
     return;
   }
 
@@ -414,6 +430,10 @@ const handlePaymentIntentFailed = async (paymentIntent, reason = 'payment_failed
     const pendingBooking = await Booking.findByPaymentIntentId(payment_intent_id);
     if (pendingBooking && pendingBooking.status === 'pending') {
       await Booking.updateStatus(pendingBooking.bookingId, 'failed');
+      // an add-on's organiser approval can be used again after an abandoned payment
+      if (pendingBooking.kind === 'addon' && pendingBooking.guestRequestId) {
+        await require('../../models/GuestAddRequest').release(pendingBooking.guestRequestId, pendingBooking._id);
+      }
     }
   }
 

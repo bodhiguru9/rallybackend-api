@@ -101,6 +101,7 @@ if (process.env.VERCEL || require.main !== module) {
       await Event.createIndexes();
       await EventJoin.createIndexes();
       await Booking.createIndexes();
+      await require('./models/GuestAddRequest').createIndexes();
       dbConnected = true;
       console.log('✅ Database pre-connected for serverless');
     } catch (error) {
@@ -126,6 +127,7 @@ if (process.env.VERCEL || require.main !== module) {
               await Event.createIndexes();
               await EventJoin.createIndexes();
               await Booking.createIndexes();
+      await require('./models/GuestAddRequest').createIndexes();
               dbConnected = true;
               dbConnectionError = null;
               console.log('✅ Database connected in serverless middleware');

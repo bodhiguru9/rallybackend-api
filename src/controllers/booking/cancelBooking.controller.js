@@ -5,7 +5,8 @@ const EventJoin = require('../../models/EventJoin');
 const Notification = require('../../models/Notification');
 const User = require('../../models/User');
 const { findEventById } = require('../../utils/eventHelper');
-const { calculateRefundWithoutVat } = require('../../utils/refundHelper');
+const { calculatePrimaryRefund } = require('../../utils/refundHelper');
+const addGuestsService = require('../../services/addGuests.service');
 const {
   sendPlayerCancelledBookingNotification,
   sendHostCancelledBookingNotification,
@@ -66,6 +67,35 @@ const cancelBooking = async (req, res, next) => {
       });
     }
 
+    // Guests added after booking: cancelling an add-on removes just its guests (with the usual refund rules);
+    // the player and everyone else stay. Cancelling the ORIGINAL booking cancels the whole party (below).
+    if (booking.kind === 'addon') {
+      try {
+        const result = await addGuestsService.cancelAddOnBooking({ addon: booking, userId });
+        const updatedAddon = await Booking.findById(bookingId);
+        return res.status(200).json({
+          success: true,
+          message: result.refundedTotal > 0 ? 'Added guests removed and refund processed successfully' : 'Added guests removed successfully',
+          data: {
+            booking: {
+              bookingId: updatedAddon.bookingId,
+              status: updatedAddon.status,
+              kind: 'addon',
+              cancelledAt: updatedAddon.cancelledAt || updatedAddon.updatedAt,
+              previousStatus: result.previousStatus,
+            },
+            removedGuests: result.removed,
+            refund: { processed: result.refundedTotal > 0, amount: result.refundedTotal },
+          },
+        });
+      } catch (addonErr) {
+        if (addonErr instanceof addGuestsService.GuestError) {
+          return res.status(addonErr.statusCode).json({ success: false, error: addonErr.message, code: addonErr.code });
+        }
+        throw addonErr;
+      }
+    }
+
     if (booking.status === 'cancelled') {
       return res.status(400).json({
         success: false,
@@ -85,6 +115,7 @@ const cancelBooking = async (req, res, next) => {
     let refundEligible = false;
     let refundReason = 'No refund applicable';
     let refundData = null;
+    let addOnSummary = { count: 0, refundedTotal: 0, details: [] };
 
     // Cancelling a booking that was never paid: give its promo reservation back now instead of waiting for the sweeper
     if (booking.status === 'pending') {
@@ -115,6 +146,10 @@ const cancelBooking = async (req, res, next) => {
           });
         }
       }
+
+      // Cancelling the original booking cancels the whole party: void / refund every add-on first
+      // (EventJoin.leave below then frees all seats, including the added guests').
+      addOnSummary = await addGuestsService.cancelAddOns({ primary: booking, event, mode: 'player' });
 
       if (booking.paymentId) {
         payment = await Payment.findById(booking.paymentId);
@@ -163,7 +198,8 @@ const cancelBooking = async (req, res, next) => {
                 'Refund eligible, but Stripe payment intent is missing'
               );
             } else {
-              const { refundAmount, vatAmount, refundAmountInCents } = calculateRefundWithoutVat(payment, booking);
+              // Aware of guests already refunded one by one (then only the rest is refunded, under its own key)
+              const { refundAmount, vatAmount, refundAmountInCents, refundAmountTotal, idempotencyKey } = calculatePrimaryRefund(payment, booking);
 
               if (refundAmountInCents <= 0) {
                 refundReason = 'No refundable booking amount (after 5% VAT deduction)';
@@ -178,13 +214,13 @@ const cancelBooking = async (req, res, next) => {
                     payment_intent: payment.stripePaymentIntentId,
                     amount: refundAmountInCents,
                   }, {
-                    idempotencyKey: `refund_${payment.stripePaymentIntentId}`,
+                    idempotencyKey,
                   });
 
                   await Payment.markRefunded(payment.paymentId || payment._id, {
                     refundId: refund.id,
                     refundStatus: refund.status || 'succeeded',
-                    refundAmount: refundAmount,
+                    refundAmount: refundAmountTotal,
                     vatRetained: vatAmount,
                     refundedAt: new Date(),
                     refundReason: 'Booking amount refunded (5% VAT is non-refundable)',
@@ -386,6 +422,12 @@ const cancelBooking = async (req, res, next) => {
           paymentId: payment ? payment.paymentId : null,
           paymentStatusBeforeCancel: payment ? payment.status : null,
           details: refundData,
+        },
+        // Guests added after booking are cancelled with the party; their payments are refunded separately
+        addOns: {
+          cancelled: addOnSummary.count,
+          refundedTotal: addOnSummary.refundedTotal,
+          details: addOnSummary.details,
         },
       },
     });

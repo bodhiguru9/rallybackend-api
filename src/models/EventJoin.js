@@ -320,39 +320,57 @@ return result.insertedId;
       .sort({ createdAt: -1 })
       .toArray();
 
-    return users.map((user) => {
+    return Promise.all(users.map(async (user) => {
       const matchesUser = (item) =>
         item.userId?.toString() === user._id.toString() || String(item.userId) === String(user.userId);
 
-      const joinRecord = joins.find(matchesUser);
+      let joinRecord = joins.find(matchesUser);
 
       let userPayment = null;
       let userBooking = null;
       if (normalizedOccurrenceStart !== null) {
         userPayment = payments.find(
-          (p) => matchesUser(p) && this.normalizeOccurrence(p.occurrenceStart || p.occurrenceDate) === normalizedOccurrenceStart
+          (p) => p.kind !== 'addon' && matchesUser(p) && this.normalizeOccurrence(p.occurrenceStart || p.occurrenceDate) === normalizedOccurrenceStart
         );
         userBooking = bookings.find(
-          (b) => matchesUser(b) && this.normalizeOccurrence(b.occurrenceStart || b.occurrenceDate) === normalizedOccurrenceStart
+          (b) => b.kind !== 'addon' && matchesUser(b) && this.normalizeOccurrence(b.occurrenceStart || b.occurrenceDate) === normalizedOccurrenceStart
         );
       }
       if (!userPayment) {
         userPayment = payments.find(
-          (p) => matchesUser(p) && (!normalizedOccurrenceStart || (!p.occurrenceStart && !p.occurrenceDate))
+          (p) => p.kind !== 'addon' && matchesUser(p) && (!normalizedOccurrenceStart || (!p.occurrenceStart && !p.occurrenceDate))
         );
       }
       if (!userBooking) {
         userBooking = bookings.find(
-          (b) => matchesUser(b) && (!normalizedOccurrenceStart || (!b.occurrenceStart && !b.occurrenceDate))
+          (b) => b.kind !== 'addon' && matchesUser(b) && (!normalizedOccurrenceStart || (!b.occurrenceStart && !b.occurrenceDate))
         );
       }
 
-      const resolvedPaidAmount =
+      // Organisers remove a specific guest by id, so a party with guests needs a ledger: joins made before
+      // "add guests after booking" get theirs here, the first time the participant list is read.
+      if (joinRecord && !Array.isArray(joinRecord.guests) && joinRecord.guestsCount > 1) {
+        try {
+          joinRecord = (await this.ensureGuestLedger(joinRecord, userBooking ? userBooking._id : null)) || joinRecord;
+        } catch (ledgerErr) {
+          console.error('getEventParticipants: guest ledger migration failed:', ledgerErr.message);
+        }
+      }
+
+      const primaryPaidAmount =
         (userPayment && (userPayment.finalAmount ?? userPayment.amount)) ??
         (userBooking && (userBooking.finalAmount ?? userBooking.amount)) ??
         joinRecord?.paidAmount ??
         joinRecord?.amountPaid ??
         null;
+      // Guests added after booking are paid by separate add-on bookings; the organiser sees one total.
+      const addOnPaid = bookings
+        .filter((b) => b.kind === 'addon' && matchesUser(b) &&
+          this.normalizeOccurrence(b.occurrenceStart || b.occurrenceDate) === normalizedOccurrenceStart)
+        .reduce((sum, b) => sum + Number(b.finalAmount ?? b.amount ?? 0), 0);
+      const resolvedPaidAmount = primaryPaidAmount === null && addOnPaid === 0
+        ? null
+        : Math.round((Number(primaryPaidAmount || 0) + addOnPaid) * 100) / 100;
 
       return {
         userId: user.userId,
@@ -376,9 +394,13 @@ return result.insertedId;
         // guestsCount: how many seats this participant occupies (1 = just themselves)
         guestsCount: (joinRecord && joinRecord.guestsCount >= 1) ? joinRecord.guestsCount : 1,
         guestInfo: joinRecord?.guestInfo || [],
+        // Active guests with ids, so an organiser can remove / edit one (additive field)
+        guests: (joinRecord?.guests || [])
+          .filter((g) => g.status === 'active')
+          .map((g) => ({ guestId: g.guestId, name: g.name || null, phone: g.phone || null, addedAt: g.addedAt || null })),
         paidAmount: resolvedPaidAmount,
       };
-    });
+    }));
   }
 
   /**
@@ -494,6 +516,280 @@ static async getAllParticipantUserIds(eventObjectId, occurrenceStart = null) {
   const userIds = await joinsCollection.distinct('userId', query);
   return userIds || [];
 }
+
+  // ─── Guest ledger (add guests after booking) ───────────────────────────────
+  //
+  // A player has exactly ONE join per occurrence (unique index), so guests added later are folded into that
+  // join: `guestsCount` (player + active guests) goes up and each seat gets a ledger entry in `guests`:
+  //   { guestId, bookingId, name, phone, status: 'active'|'removed', addedAt, removedAt, removedBy, removedByRole }
+  // `bookingId` is the booking that PAID for that seat (the primary booking for the original guests, an add-on
+  // booking for later ones), which is what lets a removal refund the right payment.
+  // `guestInfo` is kept as a derived view (named, active guests) so every existing reader keeps working.
+
+  static _ledgerFilter(userObjectId, eventObjectId, normalizedOccurrenceStart) {
+    return {
+      userId: userObjectId,
+      eventId: eventObjectId,
+      occurrenceStart: normalizedOccurrenceStart,
+    };
+  }
+
+  /** Mongo expression: guestInfo = named, active ledger guests. Pipeline-update only. */
+  static _activeGuestInfoExpr() {
+    return {
+      $map: {
+        input: {
+          $filter: {
+            input: { $ifNull: ['$guests', []] },
+            as: 'g',
+            cond: {
+              $and: [
+                { $eq: ['$$g.status', 'active'] },
+                { $gt: [{ $strLenCP: { $toString: { $ifNull: ['$$g.name', ''] } } }, 0] },
+              ],
+            },
+          },
+        },
+        as: 'g',
+        in: { name: '$$g.name', phone: '$$g.phone' },
+      },
+    };
+  }
+
+  static async getJoin(userId, eventId, occurrenceStart = null) {
+    const db = getDB();
+    const userObjectId = typeof userId === 'string' ? new ObjectId(userId) : userId;
+    const eventObjectId = typeof eventId === 'string' ? new ObjectId(eventId) : eventId;
+    return await db.collection('eventJoins').findOne(
+      this._ledgerFilter(userObjectId, eventObjectId, this.normalizeOccurrence(occurrenceStart))
+    );
+  }
+
+  /**
+   * Make sure a join has a guest ledger. Joins made before this feature only have `guestsCount` (+ optional
+   * `guestInfo`), so one placeholder entry per extra seat is created, owned by the primary booking that paid
+   * for them. Safe to call repeatedly and concurrently (conditional on `guests` not existing yet).
+   * @returns the up-to-date join document (or null if it does not exist)
+   */
+  static async ensureGuestLedger(join, primaryBookingId = null) {
+    if (!join) return null;
+    if (Array.isArray(join.guests)) return join;
+
+    const db = getDB();
+    const total = Number.isInteger(join.guestsCount) && join.guestsCount >= 1 ? join.guestsCount : 1;
+    const named = Array.isArray(join.guestInfo) ? join.guestInfo : [];
+    const owner = primaryBookingId
+      ? (typeof primaryBookingId === 'string' ? new ObjectId(primaryBookingId) : primaryBookingId)
+      : null;
+
+    const guests = [];
+    for (let i = 0; i < total - 1; i += 1) {
+      const info = named[i] || {};
+      guests.push({
+        guestId: new ObjectId().toString(),
+        bookingId: owner,
+        name: info.name ? String(info.name) : null,
+        phone: info.phone || info.contact || null,
+        status: 'active',
+        addedAt: join.joinedAt || new Date(),
+        legacy: true,
+      });
+    }
+
+    await db.collection('eventJoins').updateOne(
+      { _id: join._id, guests: { $exists: false } },
+      { $set: { guests } }
+    );
+    return await db.collection('eventJoins').findOne({ _id: join._id });
+  }
+
+  /**
+   * Add guests to an existing join (the player already holds a seat). Idempotent per paying booking:
+   * calling it twice for the same `bookingId` adds the seats once.
+   *
+   * Seats are reserved through the same atomic per-occurrence counter as `join` (delta only), so concurrent
+   * add-ons and joins can never exceed `capacityLimit`.
+   *
+   * @param {Object} opts { bookingId, primaryBookingId, guests: [{ name, phone, pricePaid }], capacityLimit }
+   * @returns {Promise<{ applied: boolean, reason?: string, join?: Object, guests?: Array }>}
+   * @throws Error with code 'EVENT_FULL' when the seats do not fit
+   */
+  static async addGuests(userId, eventId, occurrenceStart, opts = {}) {
+    const db = getDB();
+    const col = db.collection('eventJoins');
+
+    const userObjectId = typeof userId === 'string' ? new ObjectId(userId) : userId;
+    const eventObjectId = typeof eventId === 'string' ? new ObjectId(eventId) : eventId;
+    const occ = this.normalizeOccurrence(occurrenceStart);
+    const bookingObjectId = typeof opts.bookingId === 'string' ? new ObjectId(opts.bookingId) : opts.bookingId;
+    const incoming = Array.isArray(opts.guests) ? opts.guests : [];
+    const seats = incoming.length;
+    if (seats < 1) {
+      return { applied: false, reason: 'no_guests' };
+    }
+
+    let join = await col.findOne(this._ledgerFilter(userObjectId, eventObjectId, occ));
+    if (!join) {
+      return { applied: false, reason: 'no_join' };
+    }
+    join = await this.ensureGuestLedger(join, opts.primaryBookingId || null);
+
+    if ((join.guests || []).some((g) => g.bookingId && String(g.bookingId) === String(bookingObjectId))) {
+      return { applied: false, reason: 'already_applied', join };
+    }
+
+    const capacityLimit = Number(opts.capacityLimit);
+    const guardEnabled = Number.isFinite(capacityLimit) && capacityLimit > 0;
+    if (guardEnabled) {
+      const reserved = await this._reserveSeats(eventObjectId, occ, seats, capacityLimit);
+      if (!reserved) {
+        // A concurrent confirm of THIS booking (webhook + verifyPayment) may have just taken the seats: that is
+        // "already applied", not "full" (reporting full would wrongly auto-refund a paid booking).
+        const again = await col.findOne(this._ledgerFilter(userObjectId, eventObjectId, occ));
+        if (again && (again.guests || []).some((g) => g.bookingId && String(g.bookingId) === String(bookingObjectId))) {
+          return { applied: false, reason: 'already_applied', join: again };
+        }
+        const err = new Error('Event is full. All spots have been booked.');
+        err.code = 'EVENT_FULL';
+        throw err;
+      }
+    }
+
+    const now = new Date();
+    const newGuests = incoming.map((g) => ({
+      guestId: new ObjectId().toString(),
+      bookingId: bookingObjectId,
+      name: g.name ? String(g.name).trim() : null,
+      phone: g.phone ? String(g.phone).trim() : null,
+      pricePaid: g.pricePaid !== undefined ? g.pricePaid : null,
+      status: 'active',
+      addedAt: now,
+    }));
+
+    let updated;
+    try {
+      // $literal: guest names are user input and must never be read as field paths / operators in a pipeline.
+      updated = await col.findOneAndUpdate(
+        { ...this._ledgerFilter(userObjectId, eventObjectId, occ), 'guests.bookingId': { $ne: bookingObjectId } },
+        [
+          {
+            $set: {
+              guests: { $concatArrays: [{ $ifNull: ['$guests', []] }, { $literal: newGuests }] },
+              guestsCount: { $add: [{ $ifNull: ['$guestsCount', 1] }, seats] },
+            },
+          },
+          { $set: { guestInfo: this._activeGuestInfoExpr() } },
+        ],
+        { returnDocument: 'after' }
+      );
+    } catch (err) {
+      if (guardEnabled) await this._releaseSeats(eventObjectId, occ, seats);
+      throw err;
+    }
+
+    if (!updated) {
+      // Another caller applied this booking between our check and the update.
+      if (guardEnabled) await this._releaseSeats(eventObjectId, occ, seats);
+      return { applied: false, reason: 'already_applied' };
+    }
+
+    const Event = require('./Event');
+    await Event.updateAttendeeCount(eventId, seats);
+    return { applied: true, join: updated, guests: newGuests };
+  }
+
+  /**
+   * Remove ONE active guest from a join and free its seat. Atomic on the guest's status, so two concurrent
+   * removals of the same guest cannot both succeed (and so cannot both refund).
+   * @returns {Promise<{ removed: boolean, guest?: Object, join?: Object }>}
+   */
+  static async removeGuest(userId, eventId, occurrenceStart, guestId, { removedBy = null, removedByRole = 'player' } = {}) {
+    const db = getDB();
+    const col = db.collection('eventJoins');
+    const userObjectId = typeof userId === 'string' ? new ObjectId(userId) : userId;
+    const eventObjectId = typeof eventId === 'string' ? new ObjectId(eventId) : eventId;
+    const occ = this.normalizeOccurrence(occurrenceStart);
+    const gid = String(guestId);
+    const now = new Date();
+
+    const before = await col.findOneAndUpdate(
+      {
+        ...this._ledgerFilter(userObjectId, eventObjectId, occ),
+        guests: { $elemMatch: { guestId: gid, status: 'active' } },
+      },
+      [
+        {
+          $set: {
+            guests: {
+              $map: {
+                input: '$guests',
+                as: 'g',
+                in: {
+                  $cond: [
+                    { $and: [{ $eq: ['$$g.guestId', { $literal: gid }] }, { $eq: ['$$g.status', 'active'] }] },
+                    {
+                      $mergeObjects: [
+                        '$$g',
+                        {
+                          status: 'removed',
+                          removedAt: { $literal: now },
+                          removedBy: { $literal: removedBy },
+                          removedByRole: { $literal: removedByRole },
+                        },
+                      ],
+                    },
+                    '$$g',
+                  ],
+                },
+              },
+            },
+            // the player's own seat can never be removed this way
+            guestsCount: { $max: [1, { $subtract: [{ $ifNull: ['$guestsCount', 1] }, 1] }] },
+          },
+        },
+        { $set: { guestInfo: this._activeGuestInfoExpr() } },
+      ],
+      { returnDocument: 'before' }
+    );
+
+    if (!before) return { removed: false };
+
+    const guest = (before.guests || []).find((g) => g.guestId === gid) || null;
+    await this._releaseSeats(eventObjectId, occ, 1);
+    const Event = require('./Event');
+    await Event.updateAttendeeCount(eventId, -1);
+    return { removed: true, guest, join: before };
+  }
+
+  /** Edit one active guest's name / phone (no money involved). */
+  static async updateGuest(userId, eventId, occurrenceStart, guestId, { name, phone } = {}) {
+    const db = getDB();
+    const col = db.collection('eventJoins');
+    const userObjectId = typeof userId === 'string' ? new ObjectId(userId) : userId;
+    const eventObjectId = typeof eventId === 'string' ? new ObjectId(eventId) : eventId;
+    const occ = this.normalizeOccurrence(occurrenceStart);
+
+    const set = {};
+    if (name !== undefined) set['guests.$[g].name'] = name === null ? null : String(name).trim();
+    if (phone !== undefined) set['guests.$[g].phone'] = phone === null || phone === '' ? null : String(phone).trim();
+    if (Object.keys(set).length === 0) return null;
+
+    const res = await col.findOneAndUpdate(
+      {
+        ...this._ledgerFilter(userObjectId, eventObjectId, occ),
+        guests: { $elemMatch: { guestId: String(guestId), status: 'active' } },
+      },
+      { $set: set },
+      { arrayFilters: [{ 'g.guestId': String(guestId), 'g.status': 'active' }], returnDocument: 'after' }
+    );
+    if (!res) return null;
+
+    return await col.findOneAndUpdate(
+      { _id: res._id },
+      [{ $set: { guestInfo: this._activeGuestInfoExpr() } }],
+      { returnDocument: 'after' }
+    );
+  }
 
   /**
    * Create database indexes for event joins operations

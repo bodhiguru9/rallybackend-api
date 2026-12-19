@@ -18,6 +18,7 @@ const User = require('../../models/User');
 const Notification = require('../../models/Notification');
 const { findEventById } = require('../../utils/eventHelper');
 const { validateAgeForEvent } = require('../../utils/ageRestriction');
+const addGuestsService = require('../../services/addGuests.service');
 const EventJoinRequest = require('../../models/EventJoinRequest');
 const { getDB } = require('../../config/database');
 const { ObjectId } = require('mongodb');
@@ -328,6 +329,50 @@ const {
   sendBookingConfirmedNotification,
   sendHostBookingNotification
 } = require('../../services/eventNotification.service');
+/**
+ * verifyPayment response for a payment that paid for guests added after booking.
+ * What happened is decided from the add-on booking itself, never from "the payment succeeded": a payment can be
+ * received and still refunded (the event filled up first), and the player must not be told guests were added.
+ */
+const respondAddOnVerified = async (res, payment, addonBooking) => {
+  const updatedPayment = await Payment.findById(payment.paymentId || payment._id);
+  const fresh = await Booking.findById(addonBooking._id);
+  const status = fresh ? fresh.status : 'failed';
+  const result = status === 'booked' ? 'confirmed' : status === 'pending' ? 'pending' : 'refunded';
+  const message = {
+    confirmed: 'Payment verified and guests added successfully',
+    pending: 'Payment received. Your guests are being added.',
+    refunded: 'Payment received but the guests could not be added, so it was refunded automatically',
+  }[result];
+  return res.status(200).json({
+    success: true,
+    verified: true,
+    message,
+    data: {
+      payment: {
+        paymentId: updatedPayment?.paymentId || payment.paymentId,
+        status: updatedPayment?.status || payment.status,
+        amount: updatedPayment?.amount ?? payment.amount,
+        discountAmount: updatedPayment?.discountAmount ?? payment.discountAmount,
+        finalAmount: updatedPayment?.finalAmount ?? payment.finalAmount,
+        promoCode: updatedPayment?.promoCode ?? payment.promoCode,
+        stripePaymentIntentId: payment.stripePaymentIntentId,
+      },
+      booking: fresh ? {
+        bookingId: fresh.bookingId,
+        kind: 'addon',
+        parentBookingId: addonBooking.parentBookingId ? String(addonBooking.parentBookingId) : null,
+        seats: fresh.addedSeats,
+        occurrenceStart: fresh.occurrenceStart || null,
+        occurrenceEnd: fresh.occurrenceEnd || null,
+        status: fresh.status,
+        bookedAt: fresh.bookedAt,
+      } : null,
+      addOn: { result },
+    },
+  });
+};
+
 const verifyPayment = async (req, res, next) => {
   try {
     const { payment_intent_id } = req.body;
@@ -412,6 +457,14 @@ const verifyPayment = async (req, res, next) => {
     // to avoid duplicate database updates and duplicate notifications.
     if (payment.status === 'success') {
       await ensurePromoConfirmed(payment);
+      if (payment.kind === 'addon') {
+        const addon = await Booking.findByPaymentIntentId(payment_intent_id);
+        if (addon && addon.kind === 'addon') {
+          // heal a claim winner that crashed before adding the seats (idempotent)
+          if (addon.status === 'pending') await addGuestsService.confirmAddOn(addon._id);
+          return respondAddOnVerified(res, payment, addon);
+        }
+      }
       if (payment.type === 'package' || payment.packageId) {
         const result = await activatePackagePurchase(payment);
         const updatedPayment = await Payment.findById(payment.paymentId || payment._id);
@@ -505,6 +558,14 @@ const verifyPayment = async (req, res, next) => {
           console.log(`⚠️ [DUPLICATE IGNORED] Verify ignored for PI: ${payment_intent_id} (already claimed by webhook)`);
           await ensurePromoConfirmed(payment);
 
+          if (payment.kind === 'addon') {
+            const addon = await Booking.findByPaymentIntentId(payment_intent_id);
+            if (addon && addon.kind === 'addon') {
+              if (addon.status === 'pending') await addGuestsService.confirmAddOn(addon._id);
+              return respondAddOnVerified(res, payment, addon);
+            }
+          }
+
           if (payment.type === 'package' || payment.packageId) {
             const result = await activatePackagePurchase(payment);
             const updatedPayment = await Payment.findById(payment.paymentId || payment._id);
@@ -577,6 +638,14 @@ const verifyPayment = async (req, res, next) => {
 
         // Confirm promo redemption(s) (safe: only the claimSuccess winner reaches here)
         await confirmPromoForPayment(payment, paymentIntent.id);
+
+        // Guests added after booking: add seats to the player's existing join (EventJoin.join would throw
+        // "Already joined" here and leave the paid booking pending).
+        const addonBooking = await Booking.findByPaymentIntentId(payment_intent_id);
+        if (addonBooking && addonBooking.kind === 'addon') {
+          await addGuestsService.confirmAddOn(addonBooking._id);
+          return respondAddOnVerified(res, payment, addonBooking);
+        }
 
         // Flag to prevent sending notifications if booking was already confirmed
         let isNewlyBooked = false;

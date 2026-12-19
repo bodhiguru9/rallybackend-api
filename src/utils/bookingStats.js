@@ -44,7 +44,7 @@ const getBookingStatsByUsers = async (userIds, options = {}) => {
       {
         $group: {
           _id: '$userId',
-          bookedCount: { $sum: 1 },
+          bookedCount: { $sum: { $cond: [{ $eq: ['$kind', 'addon'] }, 0, 1] } }, // add-ons are extra seats, not extra bookings
           totalSpent: { $sum: { $ifNull: ['$finalAmount', { $ifNull: ['$amount', 0] }] } },
           lastBookedAt: { $max: '$bookedAt' },
         },
@@ -85,8 +85,9 @@ const getBookingStatsByEvents = async (eventIds) => {
       {
         $group: {
           _id: '$eventId',
-          bookingCount: { $sum: 1 },
-          attendeeCount: { $sum: { $ifNull: ['$guestsCount', 1] } },
+          // an add-on (guests added after booking) is revenue + seats, not another "booking"
+          bookingCount: { $sum: { $cond: [{ $eq: ['$kind', 'addon'] }, 0, 1] } },
+          attendeeCount: { $sum: { $add: [{ $ifNull: ['$guestsCount', 1] }, { $ifNull: ['$addedSeats', 0] }] } },
           totalSales: { $sum: { $ifNull: ['$finalAmount', { $ifNull: ['$amount', 0] }] } },
         },
       },

@@ -15,6 +15,7 @@ const getFilterOptionsController = require('../controllers/event/getFilterOption
 const joinPrivateEventController = require('../controllers/joinPrivate/joinPrivateEvent.controller');
 const getJoinRequestsController = require('../controllers/joinPrivate/getJoinRequests.controller');
 const acceptRejectRequestController = require('../controllers/joinPrivate/acceptRejectRequest.controller');
+const addGuestsController = require('../controllers/booking/addGuests.controller');
 const { protect, optionalAuth } = require('../middleware/auth');
 const organiserOnly = require('../middleware/organiserOnly');
 
@@ -410,6 +411,20 @@ router.get('/:eventId/participants', optionalAuth, eventJoinController.getPartic
  * Headers: Authorization: Bearer <token>
  */
 router.delete('/:eventId/participants/:userId', protect, organiserOnly, eventJoinController.removeParticipant);
+
+/**
+ * Guests added after booking (organiser side). See add-guests-after-booking-plan.md.
+ * GET    /api/events/:eventId/guest-requests                              pending approvals (type: 'add_guests')
+ * POST   /api/events/:eventId/guest-requests/:requestId/accept | reject
+ * PATCH  /api/events/:eventId/participants/:userId/guests/:guestId        edit a guest { name?, phone? }
+ * DELETE /api/events/:eventId/participants/:userId/guests/:guestId        remove a guest (paid guests are refunded, 5% VAT kept)
+ *        recurring events: pass occurrenceStart (body or query)
+ */
+router.get('/:eventId/guest-requests', protect, organiserOnly, addGuestsController.listGuestRequests);
+router.post('/:eventId/guest-requests/:requestId/accept', protect, organiserOnly, addGuestsController.acceptGuestRequest);
+router.post('/:eventId/guest-requests/:requestId/reject', protect, organiserOnly, addGuestsController.rejectGuestRequest);
+router.patch('/:eventId/participants/:userId/guests/:guestId', protect, organiserOnly, addGuestsController.updateGuestAsOrganiser);
+router.delete('/:eventId/participants/:userId/guests/:guestId', protect, organiserOnly, addGuestsController.removeGuestAsOrganiser);
 
 /**
  * Check join status

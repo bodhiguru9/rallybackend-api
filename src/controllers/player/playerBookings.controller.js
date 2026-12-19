@@ -49,6 +49,9 @@ const getPlayerBookings = async (req, res, next) => {
     // Create a map of eventId -> booking for quick lookup
     const bookingMap = new Map();
     allUserBookings.forEach((booking) => {
+      // Guests added after booking are separate (add-on) bookings of the same party: the card, payment and
+      // booking id shown are the original booking's, never an add-on's.
+      if (booking.kind === 'addon') return;
       const eventIdStr = booking.eventId.toString();
       // Keep the most recent booking if there are multiple (shouldn't happen, but just in case)
       if (!bookingMap.has(eventIdStr) || booking.createdAt > bookingMap.get(eventIdStr).createdAt) {
@@ -226,7 +229,9 @@ const getPlayerBookings = async (req, res, next) => {
             bookingStatus: computedStatus, // past/ongoing/upcoming (for backward compatibility)
             bookingStatusValue: relatedBooking ? relatedBooking.status : null, // pending/booked/cancelled/failed
             // Guest count from the booking record (player + guests)
-            guestsCount: relatedBooking ? (relatedBooking.guestsCount || 1) : (joinOccurrence?.guestsCount || 1),
+            // Party size = the join (player + active guests), which stays right after guests are added or removed;
+            // the booking's own guestsCount is only what was paid for at first booking.
+            guestsCount: joinOccurrence ? (joinOccurrence.guestsCount || 1) : (relatedBooking ? (relatedBooking.guestsCount || 1) : 1),
             // Occurrence timing — used by the frontend to match bookings to specific recurring sessions
             occurrenceStart: finalOccStart,
             occurrenceEnd: finalOccEnd,

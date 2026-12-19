@@ -24,6 +24,9 @@ const getPendingBookings = async (req, res, next) => {
         const event = _eventMap.get(String(booking.eventId));
         return {
           bookingId: booking.bookingId,
+          kind: booking.kind || 'primary', // 'addon' = guests added after booking
+          parentBookingId: booking.parentBookingId ? String(booking.parentBookingId) : null,
+          addedSeats: booking.addedSeats || 0,
           event: event ? {
             eventId: event.eventId,
             eventTitle: event.gameTitle,

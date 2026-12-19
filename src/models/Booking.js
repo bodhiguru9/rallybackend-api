@@ -32,6 +32,18 @@ class Booking {
       ? data.guestsCount
       : 1;
     this.bookedAt = data.bookedAt || null;
+    // 'primary' (the player's own booking; also what every pre-existing row means) or 'addon'
+    // (guests added later). An add-on pays only for `addedSeats` extra seats; it has no player seat, so it
+    // never carries a guestsCount and is linked to its primary booking through parentBookingId.
+    this.kind = data.kind === 'addon' ? 'addon' : 'primary';
+    this.parentBookingId = data.parentBookingId || null;
+    this.addedSeats = (this.kind === 'addon' && Number.isInteger(data.addedSeats) && data.addedSeats >= 1) ? data.addedSeats : 0;
+    this.guestRequestId = data.guestRequestId || null; // organiser approval this add-on was paid under
+    // guestsCount means "player + guests" everywhere else; an add-on has no player seat, so it contributes 0 here
+    // (seats it paid for are in addedSeats) and nothing that sums guestsCount can double count it.
+    if (this.kind === 'addon') {
+      this.guestsCount = 0;
+    }
     this.guestInfo = Array.isArray(data.guestInfo) ? data.guestInfo : [];
     this.cancelledAt = data.cancelledAt || null;
     this.createdAt = data.createdAt || new Date();
@@ -140,9 +152,39 @@ class Booking {
       userId: userObjectId,
       eventId: eventObjectId,
       status: 'pending',
+      kind: { $ne: 'addon' }, // a pending add-on must never be reused as a primary checkout
       occurrenceStart: occurrenceStart ? new Date(occurrenceStart).toISOString() : null,
       guestsCount: guestsCount || 1,
     });
+  }
+
+  /** All add-on bookings of a primary booking, optionally limited to some statuses. */
+  static async findAddonsByParent(parentBookingId, statuses = null) {
+    const db = getDB();
+    let parentId;
+    try {
+      parentId = typeof parentBookingId === 'string' ? new ObjectId(parentBookingId) : parentBookingId;
+    } catch (error) {
+      return [];
+    }
+    const query = { kind: 'addon', parentBookingId: parentId };
+    if (Array.isArray(statuses) && statuses.length > 0) query.status = { $in: statuses };
+    return await db.collection('bookings').find(query).sort({ createdAt: 1 }).toArray();
+  }
+
+  /** The player's primary booking for an occurrence (booked), ignoring add-ons. */
+  static async findPrimaryBooked(userId, eventId, occurrenceStart = null) {
+    const db = getDB();
+    let userObjectId, eventObjectId;
+    try {
+      userObjectId = typeof userId === 'string' ? new ObjectId(userId) : userId;
+      eventObjectId = typeof eventId === 'string' ? new ObjectId(eventId) : eventId;
+    } catch {
+      return null;
+    }
+    const query = { userId: userObjectId, eventId: eventObjectId, status: 'booked', kind: { $ne: 'addon' } };
+    if (occurrenceStart) query.occurrenceStart = new Date(occurrenceStart).toISOString();
+    return await db.collection('bookings').findOne(query, { sort: { createdAt: -1 } });
   }
 
   static async updateStatus(bookingId, status, additionalData = {}) {
@@ -263,10 +305,13 @@ class Booking {
       return null;
     }
 
+    // Primary bookings only: an add-on is part of its primary's group and is handled through it
+    // (see addGuests.service.cancelGroup), so callers that "cancel the player's booking" still get the primary.
     const query = {
       userId: userObjectId,
       eventId: eventObjectId,
       status: { $in: ['booked', 'pending'] },
+      kind: { $ne: 'addon' },
     };
 
     // If an occurrence is provided, match it exactly; otherwise find any booking for the event
@@ -287,6 +332,8 @@ class Booking {
       const col = db.collection('bookings');
       // Index for pending state lookup
       await col.createIndex({ userId: 1, eventId: 1, status: 1 });
+      // Add-on lookup by primary booking (cancel-whole-party, guest removal)
+      await col.createIndex({ parentBookingId: 1, status: 1 }, { partialFilterExpression: { kind: 'addon' } });
     } catch (error) {
       console.error('⚠️ Failed to create Booking indexes:', error.message);
     }

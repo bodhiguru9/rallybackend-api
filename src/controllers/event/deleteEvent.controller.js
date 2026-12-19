@@ -1,6 +1,6 @@
 const Event = require('../../models/Event');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
-const { calculateRefundWithoutVat } = require('../../utils/refundHelper');
+const { calculatePrimaryRefund } = require('../../utils/refundHelper');
 const { safeUnlinkUpload } = require('../../utils/fileCleanup');
 const { getDB } = require('../../config/database');
 const Notification = require('../../models/Notification');
@@ -228,20 +228,21 @@ const deleteEvent = async (req, res, next) => {
               }
 
               if (payment && payment.status === 'success' && payment.stripePaymentIntentId) {
-                const { refundAmount, vatAmount, refundAmountInCents } = calculateRefundWithoutVat(payment, booking);
+                // every booking of the event (including add-ons that paid for guests added later) is refunded on its own payment
+                const { refundAmount, vatAmount, refundAmountInCents, refundAmountTotal, idempotencyKey } = calculatePrimaryRefund(payment, booking);
 
                 if (refundAmountInCents > 0) {
                   const refund = await stripe.refunds.create({
                     payment_intent: payment.stripePaymentIntentId,
                     amount: refundAmountInCents,
                   }, {
-                    idempotencyKey: `refund_${payment.stripePaymentIntentId}`,
+                    idempotencyKey,
                   });
                   
                   await Payment.markRefunded(payment.paymentId || payment._id, {
                     refundId: refund.id,
                     refundStatus: refund.status || 'succeeded',
-                    refundAmount: refundAmount,
+                    refundAmount: refundAmountTotal,
                     vatRetained: vatAmount,
                     refundedAt: new Date(),
                     refundReason: 'Event deleted by organiser (5% VAT is non-refundable)',

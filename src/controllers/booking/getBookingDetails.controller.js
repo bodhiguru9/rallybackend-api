@@ -1,6 +1,7 @@
 const Booking = require('../../models/Booking');
 const Event = require('../../models/Event');
 const Payment = require('../../models/Payment');
+const addGuestsService = require('../../services/addGuests.service');
 
 /**
  * @desc    Get booking details by booking ID
@@ -48,11 +49,26 @@ const getBookingDetails = async (req, res, next) => {
     // Get payment details
     const payment = booking.paymentId ? await Payment.findById(booking.paymentId) : null;
 
+    // Party (guests, add-on payments, approval state) hangs off the original booking
+    let party = null;
+    if (booking.kind !== 'addon' && booking.status === 'booked') {
+      try {
+        party = await addGuestsService.buildPartyOverview(booking);
+      } catch (partyErr) {
+        console.error('getBookingDetails: party overview failed:', partyErr.message);
+      }
+    }
+
     res.status(200).json({
       success: true,
       data: {
         booking: {
           bookingId: booking.bookingId,
+          kind: booking.kind || 'primary',
+          parentBookingId: booking.parentBookingId ? String(booking.parentBookingId) : null,
+          addedSeats: booking.addedSeats || 0,
+          guestsCount: booking.kind === 'addon' ? 0 : (party ? party.guestsCount : (booking.guestsCount || 1)),
+          party,
           event: {
             eventId: event.eventId,
             eventTitle: event.eventName || null,

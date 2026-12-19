@@ -174,8 +174,8 @@ const getEventDetails = async (req, res, next) => {
         {
           $group: {
             _id: null,
-            bookingCount: { $sum: 1 },
-            attendeeCount: { $sum: { $ifNull: ['$guestsCount', 1] } },
+            bookingCount: { $sum: { $cond: [{ $eq: ['$kind', 'addon'] }, 0, 1] } },
+            attendeeCount: { $sum: { $add: [{ $ifNull: ['$guestsCount', 1] }, { $ifNull: ['$addedSeats', 0] }] } },
             totalSales: { $sum: { $ifNull: ['$finalAmount', { $ifNull: ['$amount', 0] }] } },
           },
         },
@@ -243,7 +243,9 @@ const getEventDetails = async (req, res, next) => {
     const bookingsData = bookings.map((booking) => ({
       bookingId: booking.bookingId,
       status: booking.status,
-      guestsCount: booking.guestsCount || 1,
+      kind: booking.kind || 'primary',
+      addedSeats: booking.addedSeats || 0,
+      guestsCount: booking.kind === 'addon' ? 0 : (booking.guestsCount || 1),
       amount: booking.amount,
       discountAmount: booking.discountAmount || 0,
       finalAmount: booking.finalAmount,

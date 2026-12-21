@@ -7,11 +7,20 @@
  *
  * Paste the key when asked (nothing is echoed) and press Enter. An existing OPENAI_API_KEY line
  * is replaced; everything else in .env is left as it is. .env is git-ignored.
+ *
+ * The same prompt saves a Google key for the event-coordinates backfill:
+ *   node scripts/set-openai-key.js GOOGLE_MAPS_API_KEY
  */
 const fs = require('fs');
 const path = require('path');
 
 const ENV_PATH = path.join(__dirname, '..', '.env');
+
+const NAME = process.argv[2] || 'OPENAI_API_KEY';
+const KEYS = {
+  OPENAI_API_KEY: { label: 'OpenAI', looksRight: (k) => /^sk-[\w-]{20,}$/.test(k), hint: 'it starts with "sk-"' },
+  GOOGLE_MAPS_API_KEY: { label: 'Google Maps', looksRight: (k) => /^AIza[\w-]{30,}$/.test(k), hint: 'it starts with "AIza"' },
+};
 
 function askHidden(prompt) {
   return new Promise((resolve, reject) => {
@@ -49,10 +58,11 @@ function writeKey(key) {
   const exists = fs.existsSync(ENV_PATH);
   const text = exists ? fs.readFileSync(ENV_PATH, 'utf8') : '';
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const line = `OPENAI_API_KEY=${key}`;
+  const line = `${NAME}=${key}`;
+  const existing = new RegExp(`^${NAME}=.*$`, 'm');
   let next;
-  if (/^OPENAI_API_KEY=.*$/m.test(text)) {
-    next = text.replace(/^OPENAI_API_KEY=.*$/m, () => line);
+  if (existing.test(text)) {
+    next = text.replace(existing, () => line);
   } else {
     next = text + (text && !text.endsWith('\n') ? eol : '') + line + eol;
   }
@@ -61,13 +71,15 @@ function writeKey(key) {
 
 (async () => {
   try {
-    const key = await askHidden('Paste your OpenAI API key (hidden), then press Enter: ');
-    if (!/^sk-[\w-]{20,}$/.test(key)) {
-      console.error('That does not look like an OpenAI key (it starts with "sk-"). Nothing was saved.');
+    const spec = KEYS[NAME];
+    if (!spec) throw new Error(`Unknown key name. Use one of: ${Object.keys(KEYS).join(', ')}`);
+    const key = await askHidden(`Paste your ${spec.label} API key (hidden), then press Enter: `);
+    if (!spec.looksRight(key)) {
+      console.error(`That does not look like a ${spec.label} key (${spec.hint}). Nothing was saved.`);
       process.exit(1);
     }
     writeKey(key);
-    console.log(`Saved to ${ENV_PATH}. Next: node scripts/whatsapp-openai-check.js`);
+    console.log(`Saved ${NAME} to ${ENV_PATH}.`);
   } catch (error) {
     console.error(error.message);
     process.exit(1);

@@ -58,11 +58,11 @@ describe('format', () => {
     const line = format.eventLine(
       {
         name: 'Badminton 4 All', startsAt: at('2026-12-18T15:00:00Z'), location: 'Al Barsha 1, Dubai, UAE',
-        km: 0.84, price: 40, spotsLeft: 4, full: false, url: 'https://rallysports.ae/event/E1',
+        km: 0.84, price: 40, spotsLeft: 4, full: false, url: 'https://backend2.rallysports.ae/event/E1',
       },
       NOW
     );
-    expect(line).toBe('*Today 7 PM* · Badminton 4 All\nAl Barsha 1 · 0.8 km · AED 40 · 4 spots\nhttps://rallysports.ae/event/E1');
+    expect(line).toBe('*Today 7 PM* · Badminton 4 All\nAl Barsha 1 · 0.8 km · AED 40 · 4 spots\nhttps://backend2.rallysports.ae/event/E1');
     const free = format.eventLine({ name: 'X', startsAt: at('2026-12-18T15:00:00Z'), price: 0, spotsLeft: 1, full: false, url: null }, NOW);
     expect(free).toContain('Free · 1 spot');
     expect(format.eventLine({ name: 'X', startsAt: at('2026-12-18T15:00:00Z'), price: 5, full: true }, NOW)).toContain('Full');
@@ -71,7 +71,7 @@ describe('format', () => {
   test('eventsBody keeps WhatsApp body limits by dropping whole events, never cutting one in half', () => {
     const events = Array.from({ length: 5 }, (_, i) => ({
       name: `Event ${i} ${'x'.repeat(30)}`, startsAt: at('2026-12-18T15:00:00Z'), location: 'y'.repeat(80), price: 10,
-      spotsLeft: 2, full: false, url: `https://rallysports.ae/event/${'z'.repeat(150)}${i}`,
+      spotsLeft: 2, full: false, url: `https://backend2.rallysports.ae/event/${'z'.repeat(150)}${i}`,
     }));
     const { body, shown } = format.eventsBody({ header: '*Header*', events, now: NOW, footer: 'Footer' });
     expect(body.length).toBeLessThanOrEqual(1000);
@@ -311,7 +311,9 @@ describe('intent: rule-based parsing', () => {
     const p = parse('badminton tonight');
     expect(p.sportKey).toBe('badminton');
     expect(p.range.label).toBe('Today');
-    expect(p.band).toBe('evening');
+    expect(p.band).toBe('night');
+    expect(parse('badminton this evening').band).toBe('evening');
+    expect(parse('badminton tomorrow night').band).toBe('night');
     expect(parse('Football').sportKey).toBe('football');
     expect(parse('padel games tomorrow morning')).toMatchObject({ sportKey: 'padel', band: 'morning' });
     expect(parse('soccer').sportKey).toBe('football');
@@ -348,7 +350,9 @@ describe('intent: rule-based parsing', () => {
     expect(enough('football')).toBe(true);
     expect(enough('badminton tonight')).toBe(true);
     expect(enough('tonight', true)).toBe(true);
-    expect(enough('tonight', false)).toBe(false);
+    expect(enough('tonight', false)).toBe(true); // a search needs no sport
+    expect(enough('all events')).toBe(true);
+    expect(enough('what is the weather like')).toBe(false);
     expect(enough('badminton near al barsha after 7')).toBe(false);
     expect(enough('anything close to my house')).toBe(false);
   });
@@ -356,6 +360,58 @@ describe('intent: rule-based parsing', () => {
   test('areaTerms expands abbreviations', () => {
     expect(intent.areaTerms('JLT')).toEqual(expect.arrayContaining(['JLT', 'Jumeirah Lakes Towers']));
     expect(intent.areaTerms('some place')).toEqual(['some place']);
+  });
+});
+
+describe('typed dates and times without a sport', () => {
+  const parse = (t) => intent.ruleParse(t, { sports: SPORTS, now: NOW });
+
+  test('a bare day of the month means the next time it comes round', () => {
+    expect(parse('all events on 25th').range.label).toBe('Fri 25 Dec');
+    expect(parse('events on the 31st').range.label).toBe('Thu 31 Dec');
+    expect(parse('anything on the 18th').range.label).toBe('Fri 18 Dec');
+    expect(parse('events on the 5').range.label).toBe('Tue 5 Jan'); // the 5th of December has passed
+  });
+
+  test('an hour is not mistaken for a date', () => {
+    expect(parse('football on 7pm').range).toBeUndefined();
+    expect(parse('football on 7 pm').range).toBeUndefined();
+    expect(parse('football after 5 pm').range).toBeUndefined();
+  });
+
+  test('asking for events with no sport is a search', () => {
+    const p = parse('all events on 25th');
+    expect(p.sportKey).toBeUndefined();
+    expect(p.everything).toBe(true);
+    expect(p.found).toBe(true);
+    expect(parse("what's on tomorrow").everything).toBe(true);
+    expect(parse('football tomorrow').everything).toBeUndefined();
+  });
+
+  test('a fresh no-sport search drops the old sport, a follow-up keeps it', () => {
+    const last = intent.mergeFilters(null, { sportKey: 'football', sportName: 'Football', found: true }, { refine: false, now: NOW });
+    const fresh = intent.mergeFilters(last, { everything: true, found: true }, { refine: false, now: NOW });
+    expect(fresh.sportKey).toBeNull();
+    const followUp = intent.mergeFilters(last, { range: dt.tomorrowRange(NOW), found: true }, { refine: true, now: NOW });
+    expect(followUp.sportKey).toBe('football');
+  });
+
+  test('time bands: evening is 12 PM on, night is 6 PM through the small hours, morning is before 12', () => {
+    const at = (hour) => new Date(Date.UTC(2026, 11, 20, hour - 4)); // Dubai hour
+    expect(dt.inTimeBand(at(9), 'morning')).toBe(true);
+    expect(dt.inTimeBand(at(13), 'evening')).toBe(true);
+    expect(dt.inTimeBand(at(13), 'night')).toBe(false);
+    expect(dt.inTimeBand(at(20), 'evening')).toBe(true);
+    expect(dt.inTimeBand(at(20), 'night')).toBe(true);
+    expect(dt.inTimeBand(at(2), 'night')).toBe(true);
+    expect(dt.inTimeBand(at(9), 'night')).toBe(false);
+    expect(dt.inTimeBand(at(9), 'any')).toBe(true);
+  });
+
+  test('the default window is 30 days', () => {
+    const r = dt.defaultRange(NOW);
+    expect(r.label).toBe('Next 30 days');
+    expect(Math.round((r.end - r.start) / dt.DAY_MS)).toBe(30);
   });
 });
 
@@ -375,7 +431,8 @@ describe('intent: model output and merging', () => {
     expect(m.parsed.range.end.toISOString()).toBe('2026-12-20T20:00:00.000Z');
 
     const bad = intent.fromModel(model({ sport: null, date_from: '31/02', after_hour: 99, max_price: -4, time_of_day: 'noon' }), { sports: SPORTS, now: NOW });
-    expect(bad.parsed.found).toBe(false);
+    // Nothing usable was in it, so it is just "show me what is on", not a made-up date, hour or price
+    expect(bad.parsed).toEqual({ found: true, everything: true });
   });
 
   test('a sport Rally does not have is flagged, not guessed', () => {
@@ -386,7 +443,7 @@ describe('intent: model output and merging', () => {
 
   test('mergeFilters: the sport carries over, other filters only on refinement', () => {
     const last = intent.mergeFilters(null, { sportKey: 'football', sportName: 'Football', area: 'jlt', found: true }, { refine: false, now: NOW });
-    expect(last.range.label).toBe('Next 7 days');
+    expect(last.range.label).toBe('Next 30 days');
     const tonight = intent.mergeFilters(last, { range: dt.todayRange(NOW), band: 'evening', found: true }, { refine: true, now: NOW });
     expect(tonight).toMatchObject({ sportKey: 'football', band: 'evening', area: 'jlt' });
     const other = intent.mergeFilters(last, { sportKey: 'padel', sportName: 'Padel', found: true }, { refine: true, now: NOW });
@@ -395,10 +452,10 @@ describe('intent: model output and merging', () => {
 
   test('describeFilters / plainDescription read like the PDF', () => {
     const f = (over) => intent.mergeFilters(null, { found: true, ...over }, { refine: false, now: NOW });
-    expect(intent.describeFilters(f({ sportKey: 'badminton', sportName: 'Badminton' }))).toBe('Badminton · next 7 days');
+    expect(intent.describeFilters(f({ sportKey: 'badminton', sportName: 'Badminton' }))).toBe('Badminton · next 30 days');
     expect(intent.describeFilters(f({ sportKey: 'badminton', sportName: 'Badminton', area: 'al barsha', afterHour: 19 }))).toBe('Badminton · near Al Barsha · after 7 PM');
-    expect(intent.describeFilters(f({ sportKey: 'football', sportName: 'Football', range: dt.todayRange(NOW), band: 'evening' }))).toBe('Football · Tonight');
-    expect(intent.plainDescription(f({ sportKey: 'football', sportName: 'Football', range: dt.todayRange(NOW), band: 'evening' }))).toBe('football tonight');
+    expect(intent.describeFilters(f({ sportKey: 'football', sportName: 'Football', range: dt.todayRange(NOW), band: 'night' }))).toBe('Football · Tonight');
+    expect(intent.plainDescription(f({ sportKey: 'football', sportName: 'Football', range: dt.todayRange(NOW), band: 'night' }))).toBe('football tonight');
     expect(intent.plainDescription(f({ sportKey: 'padel', sportName: 'Padel', range: dt.tomorrowRange(NOW), price: { lte: 50 } }))).toBe('padel tomorrow under AED 50');
   });
 });

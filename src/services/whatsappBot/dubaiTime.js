@@ -68,6 +68,13 @@ function next7Range(now) {
   return { start, end: new Date(start.getTime() + 7 * DAY_MS), label: 'Next 7 days' };
 }
 
+/** What a search covers when no date is given: today and the next 29 days. */
+const DEFAULT_DAYS = 30;
+function defaultRange(now) {
+  const start = dubaiStartOfDay(now, 0);
+  return { start, end: new Date(start.getTime() + DEFAULT_DAYS * DAY_MS), label: `Next ${DEFAULT_DAYS} days` };
+}
+
 /** Everything upcoming (used when the user does not care about the date). */
 function anyDateRange(now) {
   return { start: now, end: new Date(now.getTime() + 90 * DAY_MS), label: 'Any date' };
@@ -99,6 +106,19 @@ function resolveDayMonth(now, month0, day) {
     range = ymdRange(now, thisYear + 1, month0, day);
   }
   return range;
+}
+
+/** The next date (today included) whose day-of-month is `day`; months too short for it are skipped. */
+function nextDayOfMonth(now, day) {
+  if (day < 1 || day > 31) return null;
+  const today = dubaiStartOfDay(now, 0);
+  const d = toDubai(now);
+  for (let i = 0; i < 13; i++) {
+    const month = d.getUTCMonth() + i;
+    const range = ymdRange(now, d.getUTCFullYear() + Math.floor(month / 12), month % 12, day);
+    if (range && range.end > today) return range;
+  }
+  return null;
 }
 
 const monthIndex = (name) => MONTHS.findIndex((m) => name.slice(0, 3) === m.toLowerCase());
@@ -136,6 +156,10 @@ function parseDateText(text, now) {
   m = t.match(new RegExp(`\\b${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`));
   if (m) return resolveDayMonth(now, monthIndex(m[1]), +m[2]);
 
+  // A bare day of the month: "25th", "on the 25", "on 25". The next time that day comes round.
+  m = t.match(/\b(\d{1,2})(?:st|nd|rd|th)\b/) || t.match(/\bon\s+(?:the\s+)?(\d{1,2})\b(?!\s*(?::|am\b|pm\b))/);
+  if (m) return nextDayOfMonth(now, +m[1]);
+
   for (let dow = 0; dow < 7; dow++) {
     if (WEEKDAY_PATTERNS[dow].test(t)) {
       const ahead = (dow - dubaiWeekday(now) + 7) % 7;
@@ -148,10 +172,13 @@ function parseDateText(text, now) {
 
 // ─── Time of day ────────────────────────────────────────────────────────────────────────
 
+// "Evening" is anything from 12 PM on (how Rally's players use the word), "afternoon" is the
+// 12-5 PM slice of it, and "night" is from 6 PM through the small hours.
 const TIME_BANDS = {
   morning: { label: 'Morning', fromHour: 0, toHour: 12 },
   afternoon: { label: 'Afternoon', fromHour: 12, toHour: 17 },
-  evening: { label: 'Evening', fromHour: 17, toHour: 24 },
+  evening: { label: 'Evening', fromHour: 12, toHour: 24 },
+  night: { label: 'Night', fromHour: 18, toHour: 24, earlyToHour: 5 },
 };
 
 /** True when the instant falls in the band (Dubai time). 'any' always matches. */
@@ -159,7 +186,7 @@ function inTimeBand(date, band) {
   const spec = TIME_BANDS[band];
   if (!spec) return true;
   const h = dubaiHour(date);
-  return h >= spec.fromHour && h < spec.toHour;
+  return (h >= spec.fromHour && h < spec.toHour) || (spec.earlyToHour !== undefined && h < spec.earlyToHour);
 }
 
 module.exports = {
@@ -176,6 +203,8 @@ module.exports = {
   tomorrowRange,
   weekendRange,
   next7Range,
+  defaultRange,
+  DEFAULT_DAYS,
   anyDateRange,
   parseDateText,
   inTimeBand,

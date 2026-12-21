@@ -10,7 +10,7 @@
  *   4. typed text: short messages are read with rules; longer ones with ONE OpenAI call that
  *      returns filters as JSON (llm.parseMessage). Rules are also the fallback if OpenAI fails.
  *
- * Booking is always a link: every event line carries its rallysports.ae link.
+ * Booking is always a link: every event line carries its backend2.rallysports.ae link.
  * Replies are specs (text / buttons / list); sender.js turns them into WhatsApp messages.
  *
  * The person's phone number is only ever used as a SHA-256 hash (state.keyFor); nothing here
@@ -94,11 +94,18 @@ async function cached(name, now, load) {
   return value;
 }
 
-/** Sports with something on in the next 7 days (the menu); falls back to anything upcoming. */
+/**
+ * The menu: sports with something on in the next 30 days first, then every other sport that has an
+ * upcoming event (flagged `later`), so a sport never goes missing just because it is not this week.
+ */
 const weekSports = (now) =>
   cached('week', now, async () => {
-    const week = await eventQuery.getAvailableSports(now, dt.next7Range(now).end);
-    return week.length > 0 ? week : eventQuery.getAvailableSports(now, null);
+    const [week, all] = await Promise.all([
+      eventQuery.getAvailableSports(now, dt.defaultRange(now).end),
+      eventQuery.getAvailableSports(now, null),
+    ]);
+    const thisWeek = new Set(week.map((s) => s.key));
+    return [...week, ...all.filter((s) => !thisWeek.has(s.key)).map((s) => ({ ...s, later: true }))];
   });
 
 /** Every sport with an upcoming event, to recognise a sport typed in a message. */
@@ -116,14 +123,24 @@ const offeredOf = (spec) =>
       ? spec.buttons.map((b) => ({ id: b.id, title: b.title }))
       : [];
 
+const MENU_ROWS = 10; // WhatsApp lists hold at most 10 rows
+
 function sportsSpec(sports, intro) {
+  const shown = sports.slice(0, MENU_ROWS);
+  const extra = sports.slice(MENU_ROWS).map((s) => s.name);
+  const lines = [intro, '', `*Sports on Rally right now:* ${sports.map((s) => s.name).join(', ')}.`];
+  lines.push(
+    extra.length > 0
+      ? `Not in the menu? Just type ${extra.length === 1 ? 'it' : 'one'}: ${extra.join(', ')}. Other sports aren't active yet.`
+      : "Other sports aren't active yet."
+  );
   return {
     kind: 'list',
-    body: `${intro}\n\n*Sports this week* · next 7 days`,
+    body: lines.join('\n'),
     button: 'Choose a sport',
-    items: sports.slice(0, 10).map((s) => ({
+    items: shown.map((s) => ({
       title: s.name,
-      description: `${s.count} ${sessionsWord(s.count)}`,
+      description: s.later ? `${s.count} later on` : `${s.count} ${sessionsWord(s.count)}`,
       id: `sport:${intent.idPart(s.key)}`,
     })),
   };
@@ -173,7 +190,7 @@ async function searchWithRelaxation(filters, { now, origin, offset }) {
     range: { start: f.range.start, end: new Date(f.range.start.getTime() + 30 * dt.DAY_MS), label: 'Next 30 days' },
   });
   const steps = [];
-  if ((filters.band && filters.band !== 'any') || filters.afterHour != null || filters.range.label !== 'Next 7 days') {
+  if ((filters.band && filters.band !== 'any') || filters.afterHour != null || filters.range.label !== dt.defaultRange(now).label) {
     steps.push({ apply: wide, note: `No ${original}. Closest games:` });
   }
   if (filters.area) {
@@ -312,7 +329,7 @@ async function showSports(ctx, now, out, intro) {
 }
 
 async function showOrganisers(sportKey, sportName, ctx, now, out) {
-  const range = dt.next7Range(now);
+  const range = dt.defaultRange(now);
   const orgs = await eventQuery.getOrganisers({ now, sportKey: sportKey || null, range, limit: 30 });
   if (orgs.length === 0) {
     await showFilters(
@@ -341,7 +358,7 @@ async function showOrganisers(sportKey, sportName, ctx, now, out) {
 const baseFilters = (now, over = {}) => ({
   sportKey: null,
   sportName: null,
-  range: dt.next7Range(now),
+  range: dt.defaultRange(now),
   band: 'any',
   afterHour: null,
   price: null,
@@ -426,12 +443,12 @@ async function onText(raw, ctx, now, out, deps, { voice = false } = {}) {
   const sports = await allSports(now);
   const rules = intent.ruleParse(t, { sports, now });
   let parsed = rules;
-  let refine = !rules.sportKey;
+  let refine = !rules.sportKey && !rules.everything;
   let kind = null;
 
   const prefix = voice ? 'voice+' : '';
   out.path = `${prefix}rules`;
-  if (!intent.rulesAreEnough(t, rules, !!ctx.last?.sportKey) && deps.llm.isEnabled()) {
+  if (!intent.rulesAreEnough(t, rules) && deps.llm.isEnabled()) {
     // A voice note was already counted when it was transcribed
     if (voice || (await withinDailyLimit(deps.from, now))) {
       const started = Date.now();

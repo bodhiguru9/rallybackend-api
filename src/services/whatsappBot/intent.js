@@ -135,15 +135,16 @@ function areaTerms(area) {
 
 // ─── dates ──────────────────────────────────────────────────────────────────────────────────
 
-const next7 = (now) => dt.next7Range(now);
+const defaultRange = (now) => dt.defaultRange(now);
 
-/** Plain label for a range: Today, Tomorrow, "Fri 19 Dec", "Fri 19 Dec – Sat 20 Dec", "Next 7 days". */
+/** Plain label for a range: Today, Tomorrow, "Fri 19 Dec", "Fri 19 Dec – Sat 20 Dec", "Next 30 days". */
 function labelRange(start, endExclusive, now) {
   const days = Math.round((endExclusive - start) / dt.DAY_MS);
   const first = dt.dubaiStartOfDay(start, 0);
   const diff = Math.round((first - dt.dubaiStartOfDay(now, 0)) / dt.DAY_MS);
   if (days === 1) return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : dt.formatDay(first);
   if (days === 7 && diff === 0) return 'Next 7 days';
+  if (days === dt.DEFAULT_DAYS && diff === 0) return dt.defaultRange(now).label;
   const last = new Date(endExclusive.getTime() - dt.DAY_MS);
   return `${dt.formatDay(first)} – ${dt.formatDay(last)}`;
 }
@@ -199,7 +200,8 @@ function ruleParse(text, { sports = [], now = new Date() } = {}) {
   const range = dt.parseDateText(t, now);
   if (range) out.range = range;
 
-  if (/\btonight\b/.test(t) || /\b(evening|night)\b/.test(t)) out.band = 'evening';
+  if (/\btonight\b/.test(t) || /\bnight\b/.test(t)) out.band = 'night';
+  else if (/\bevening\b/.test(t)) out.band = 'evening';
   else if (/\bmorning\b/.test(t)) out.band = 'morning';
   else if (/\bafternoon\b/.test(t)) out.band = 'afternoon';
 
@@ -222,16 +224,22 @@ function ruleParse(text, { sports = [], now = new Date() } = {}) {
     if (area && !/^(morning|afternoon|evening|night|weekend|week|day)\b/.test(area[1])) out.area = area[1].trim();
   }
 
+  // "all events on the 25th", "what's on tomorrow": a search that names no sport
+  if (!out.sportKey && /\b(events?|sessions?|games?|activities|anything|everything|what'?s on|what is on|what'?s happening)\b/.test(t)) {
+    out.everything = true;
+  }
+
   out.found = Object.keys(out).length > 0;
   return out;
 }
 
 /** True when the rules fully cover a short message, so no OpenAI call is needed. */
-function rulesAreEnough(text, parsed, hasContextSport) {
+function rulesAreEnough(text, parsed) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
   if (words.length > 3 || !parsed.found) return false;
   if (parsed.area || parsed.price || parsed.afterHour !== undefined || parsed.nearMe) return false;
-  return !!(parsed.sportKey || ((parsed.range || parsed.band) && hasContextSport));
+  // A search needs no sport any more: "tomorrow evening" or "all events" is a whole request
+  return !!(parsed.sportKey || parsed.everything || parsed.range || parsed.band);
 }
 
 // ─── model output -> filters ────────────────────────────────────────────────────────────────
@@ -255,7 +263,8 @@ function fromModel(json, { sports = [], now = new Date() } = {}) {
   }
   const range = rangeFromDates(json.date_from, json.date_to, now);
   if (range) out.range = range;
-  if (['morning', 'afternoon', 'evening'].includes(json.time_of_day)) out.band = json.time_of_day;
+  if (['morning', 'afternoon', 'evening', 'night'].includes(json.time_of_day)) out.band = json.time_of_day;
+  if (json.intent === 'search' && !json.sport && json.refine !== true) out.everything = true;
   if (Number.isInteger(json.after_hour) && json.after_hour >= 0 && json.after_hour <= 23) out.afterHour = json.after_hour;
 
   const lte = Number.isFinite(json.max_price) && json.max_price >= 0 ? json.max_price : undefined;
@@ -284,10 +293,13 @@ function mergeFilters(last, parsed, { refine, now }) {
   const base = last || {};
   const namedSport = !!parsed.sportKey;
   const keep = refine && !namedSport;
+  // The sport carries over into a follow-up ("tonight" after "football"), but not into a fresh
+  // search that names none ("all events on the 25th").
+  const dropSport = parsed.unknownSport || (parsed.everything && !refine);
   return {
-    sportKey: parsed.sportKey ?? (parsed.unknownSport ? null : base.sportKey ?? null),
-    sportName: parsed.sportName ?? (parsed.unknownSport ? null : base.sportName ?? null),
-    range: parsed.range ?? (keep ? base.range : null) ?? next7(now),
+    sportKey: parsed.sportKey ?? (dropSport ? null : base.sportKey ?? null),
+    sportName: parsed.sportName ?? (dropSport ? null : base.sportName ?? null),
+    range: parsed.range ?? (keep ? base.range : null) ?? defaultRange(now),
     band: parsed.band ?? (keep ? base.band : null) ?? 'any',
     afterHour: parsed.afterHour ?? (keep ? base.afterHour : null) ?? null,
     price: parsed.price ?? (keep ? base.price : null) ?? null,
@@ -318,12 +330,12 @@ function describeFilters(f) {
   const hasAfter = f.afterHour !== null && f.afterHour !== undefined;
   const p = priceText(f.price);
   const hasBand = f.band && f.band !== 'any';
-  const isDefaultRange = !f.range || f.range.label === 'Next 7 days';
-  if (f.range && f.range.label === 'Today' && f.band === 'evening') bits.push('Tonight');
+  const isDefaultRange = !f.range || f.range.label === dt.defaultRange(new Date()).label;
+  if (f.range && f.range.label === 'Today' && f.band === 'night') bits.push('Tonight');
   else {
-    // "next 7 days" is the default, so it is only worth saying when nothing else narrows the search
+    // "next 30 days" is the default, so it is only worth saying when nothing else narrows the search
     if (!isDefaultRange) bits.push(f.range.label);
-    else if (!(f.area || f.nearMe || hasBand || hasAfter || p)) bits.push('next 7 days');
+    else if (!(f.area || f.nearMe || hasBand || hasAfter || p)) bits.push(`next ${dt.DEFAULT_DAYS} days`);
     if (hasBand) bits.push(f.band);
   }
   if (hasAfter) bits.push(`after ${hourLabel(f.afterHour)}`);
@@ -337,9 +349,9 @@ function plainDescription(f) {
   bits.push((f.sportName || 'events').toLowerCase());
   if (f.area) bits.push(`near ${f.area}`);
   const label = f.range?.label;
-  if (label === 'Today' && f.band === 'evening') bits.push('tonight');
+  if (label === 'Today' && f.band === 'night') bits.push('tonight');
   else {
-    if (label && label !== 'Next 7 days') bits.push(label === 'Today' || label === 'Tomorrow' || label === 'This weekend' ? label.toLowerCase() : `on ${label}`);
+    if (label && label !== dt.defaultRange(new Date()).label) bits.push(label === 'Today' || label === 'Tomorrow' || label === 'This weekend' ? label.toLowerCase() : `on ${label}`);
     if (f.band && f.band !== 'any') bits.push(`in the ${f.band}`);
   }
   if (f.afterHour !== null && f.afterHour !== undefined) bits.push(`after ${hourLabel(f.afterHour)}`);

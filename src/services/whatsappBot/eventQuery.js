@@ -20,6 +20,9 @@ const PROJECTION = {
   eventCreatorName: 1,
   eventLatitude: 1,
   eventLongitude: 1,
+  // Looked up from the location text by scripts/backfill-event-coordinates.js; the app never reads these
+  geoLatitude: 1,
+  geoLongitude: 1,
   eventSports: 1,
   eventDateTime: 1,
   eventLocation: 1,
@@ -209,7 +212,8 @@ async function searchEvents({
     .toArray();
   const capped = docs.length >= MAX_CANDIDATES;
 
-  const coordsOf = (d) => validCoord(d.eventLatitude, d.eventLongitude);
+  // The position the organiser picked in the app wins; otherwise the one looked up from the address text
+  const coordsOf = (d) => validCoord(d.eventLatitude, d.eventLongitude) || validCoord(d.geoLatitude, d.geoLongitude);
 
   let matching = docs
     .filter((d) => !Number.isNaN(startsAt(d).getTime()))
@@ -234,7 +238,8 @@ async function searchEvents({
   if (page.length === 0) return { total: matching.length, capped, anyCoords, events: [] };
 
   const counts = await batchParticipantCounts(page.map((d) => d._id), buildOccurrenceMap(page));
-  const baseUrl = (process.env.APP_BASE_URL || 'https://rallysports.ae').replace(/\/+$/, '');
+  // Same host the app's share button uses (ENV.RALLY_WEB_BASE_URL) and the backend's /event/:id page lives on
+  const baseUrl = (process.env.APP_BASE_URL || process.env.RALLY_WEB_BASE_URL || 'https://backend2.rallysports.ae').replace(/\/+$/, '');
 
   const events = page.map((d) => {
     const max = Number(d.eventMaxGuest);

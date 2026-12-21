@@ -11,7 +11,7 @@ Phase 2 (not built): the messages the bot sends first (alerts, weekly digest, ga
 
 | They do | Bot does | OpenAI? |
 |---|---|---|
-| Says Hi | List of sports with session counts for the next 7 days | no |
+| Says Hi | List of every sport with an upcoming event (this month first, later ones marked), plus a line naming them and saying other sports aren't active | no |
 | Taps a sport | Soonest 3 sessions with links, buttons: More sessions / By organiser / Near me | no |
 | Taps By organiser, then one | Organisers (most sessions first), then that organiser's sessions | no |
 | Types `tomorrow`, `football`, `more` | Same sport, new day / that sport / next page | no (rules) |
@@ -53,7 +53,7 @@ The webhook answers Twilio immediately and replies afterwards through the Messag
    | `WHATSAPP_AGENT_DAILY_LIMIT` | default 60: OpenAI-using messages per person per day (taps are free and uncounted) |
    | `TWILIO_API_KEY`, `TWILIO_API_SECRET` | optional; used for the typing indicator if set, otherwise the SID/token |
    | `WHATSAPP_TYPING=off` | turns the typing indicator off |
-   | `APP_BASE_URL` | event links, default `https://rallysports.ae` |
+   | `APP_BASE_URL` | event links; falls back to `RALLY_WEB_BASE_URL`, then `https://backend2.rallysports.ae` (what the app share button uses) |
 
 2. **Create the templates once** (13 of them: lists of 1-10 items, quick replies of 1-3 buttons). They are
    session-only message types, so they need no WhatsApp approval.
@@ -89,7 +89,7 @@ Twilio's docs do not settle these, so look at each once:
 - [ ] The "typing..." indicator appears (it may not on the sandbox). A refusal is logged once and ignored.
 - [ ] A voice note is transcribed (this also shows whether Twilio media needs authentication; the bot always sends it).
 - [ ] Sharing a location pin works, and `forget my location` clears it.
-- [ ] Event links (`rallysports.ae/event/E...`) open.
+- [ ] Event links (`backend2.rallysports.ae/event/E...`) open.
 - [ ] The timings printed per message: `[wa] path=<tap|rules|llm|llm-failed-then-rules|voice+...> total=...ms`,
       with `llmMs`, `downloadMs` and `transcribeMs` broken out. These are the per-path latency numbers.
 
@@ -115,6 +115,22 @@ Google's terms (Maps Service Specific Terms, read 2026-12-18) let you keep coord
 place id may be kept: store the place id and refresh coordinates from it when `eventCoordinatesUpdatedAt` is older than
 that. **Decision (2026-12-19):** nothing expires or refreshes saved coordinates after 30 days; the owner accepted that
 risk knowingly. If it is ever revisited: a nightly job that clears coordinates older than 30 days (the place id stays).
+
+**Giving existing events a position (so "near me" works before the app rebuild).** `node scripts/backfill-event-coordinates.js`
+looks each distinct address up once with Google's Geocoding API and saves `geoLatitude` / `geoLongitude` / `geoPlaceId` on
+the event. It never touches `eventLatitude` / `eventLongitude` (the app's map prefers those over the address, so a wrong
+guess there would move pins in the app); only the bot reads the `geo*` fields, and a position the organiser picked in the
+app always wins. It previews by default, `--apply` saves, and it skips events already done. It needs `GOOGLE_MAPS_API_KEY`
+in `.env` with the Geocoding API enabled: `node scripts/set-openai-key.js GOOGLE_MAPS_API_KEY`. New events made before the
+app rebuild get no position until the script is run again.
+
+## Searching
+
+- Default window is the next 30 days (`DEFAULT_DAYS` in `dubaiTime.js`).
+- A search needs no sport: "all events on the 25th", "what's on tomorrow", "tomorrow evening".
+- Bare days work: "25th", "on the 25". Time bands (Dubai time): morning = before 12, afternoon = 12-5 PM,
+  evening = from 12 PM on, night = from 6 PM through the small hours ("tonight" = today + night). Change them in
+  `TIME_BANDS` in `dubaiTime.js`.
 
 "Near Al Barsha" (a typed area) needs no coordinates: it matches the area name (with abbreviations such as JLT,
 JVC, JBR, DIFC) against the event's location text.

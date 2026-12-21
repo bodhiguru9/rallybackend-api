@@ -37,7 +37,7 @@ function spotsText(e) {
  * Three short lines per event, the link on its own line so WhatsApp makes it tappable:
  *   *Today 7 PM* · Badminton 4 All
  *   Al Barsha · 0.8 km · AED 40 · 4 spots
- *   https://rallysports.ae/event/E123
+ *   https://backend2.rallysports.ae/event/E123
  */
 function eventLine(e, now) {
   const details = [

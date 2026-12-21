@@ -143,13 +143,13 @@ describe('a sport, its organisers and paging', () => {
     const b = bot();
     const [spec] = await b.tap(`sport:${S}`);
     expect(spec.kind).toBe('buttons');
-    expect(spec.body).toContain(`*${sportLabel} · next 7 days*`);
+    expect(spec.body).toContain(`*${sportLabel} · next 30 days*`);
     expect(spec.body).toContain('4 sessions. Coming up first:');
     expect(spec.body).toContain(NAMES.A);
     expect(spec.body).toContain(NAMES.B);
     expect(spec.body).toContain(NAMES.C);
     expect(spec.body).not.toContain(NAMES.D); // the fourth is on the next page
-    expect(spec.body).toMatch(/https:\/\/rallysports\.ae\/event\/E88/);
+    expect(spec.body).toMatch(/https:\/\/backend2\.rallysports\.ae\/event\/E88/);
     expect(spec.body).toContain('Want to narrow it down?');
     expect(buttonTitles(spec)).toEqual(['More sessions', 'By organiser', 'Near me']);
     spec.buttons.forEach((x) => expect(x.title.length).toBeLessThanOrEqual(20));
@@ -300,6 +300,53 @@ describe('typing a request', () => {
     expect(spec.buttons.map((x) => x.title)).toContain('Send location'); // it asked where "near me" is
   });
 
+  test('a search with no sport ("all events on the 25th") shows events, never the sport list, and drops the old sport', async () => {
+    const day = dayAt(20, 4);
+    const n = new Date(day.getTime() + 4 * HOUR).getUTCDate();
+    const only = await seedEvent({ eventName: `${TAG} nosport`, eventSports: [`${TAG}anysport`], eventDateTime: day });
+    const b = bot();
+    await b.tap(`sport:${S}`); // a football-like search is going on
+    const [spec] = await b.say(`all events on the ${n}th`);
+    expect(spec.kind).toBe('buttons');
+    expect(spec.body).toContain(only.eventName);
+    expect(spec.body).not.toContain(NAMES.A);
+  });
+
+  test('"evening" is anything from 12 PM on, "night" is from 6 PM', async () => {
+    const day = dayAt(21, 0);
+    const n = new Date(day.getTime() + 4 * HOUR).getUTCDate();
+    const sport = `${TAG}bands`;
+    await seedEvent({ eventName: `${TAG} noonish`, eventSports: [sport], eventDateTime: dayAt(21, 13) });
+    await seedEvent({ eventName: `${TAG} latish`, eventSports: [sport], eventDateTime: dayAt(21, 21) });
+    await seedEvent({ eventName: `${TAG} morningish`, eventSports: [sport], eventDateTime: dayAt(21, 9) });
+    engine.clearCaches();
+    const evening = await bot().say(`${sport} on the ${n}th evening`);
+    expect(evening[0].body).toContain(`${TAG} noonish`);
+    expect(evening[0].body).toContain(`${TAG} latish`);
+    expect(evening[0].body).not.toContain(`${TAG} morningish`);
+    const night = await bot().say(`${sport} on the ${n}th night`);
+    expect(night[0].body).toContain(`${TAG} latish`);
+    expect(night[0].body).not.toContain(`${TAG} noonish`);
+  });
+
+  test('the menu and searches look 30 days ahead, not 7', async () => {
+    const sport = `${TAG}month`;
+    await seedEvent({ eventName: `${TAG} three weeks`, eventSports: [sport], eventDateTime: dayAt(22, 19) });
+    engine.clearCaches();
+    const [menu] = await bot().say('Hi');
+    const row = menu.items.find((i) => i.title.toLowerCase() === sport.toLowerCase());
+    expect(row).toBeDefined();
+    expect(row.description).toBe('1 session');
+    const [res] = await bot().say(sport);
+    expect(res.body).toContain(`${TAG} three weeks`);
+  });
+
+  test('the sport menu says which sports are on Rally and that others are not active', async () => {
+    const [menu] = await bot().say('Hi');
+    expect(menu.body).toContain('Sports on Rally right now:');
+    expect(menu.body).toContain("Other sports aren't active yet.");
+  });
+
   test('a price filter is applied', async () => {
     const [spec] = await bot().say(`${S} under 45`);
     expect(spec.body).toContain(NAMES.A); // 40
@@ -314,7 +361,7 @@ describe('never "no events found"', () => {
     const [spec] = await b.say('tomorrow');
     expect(spec.body).toContain(`*No ${TAG}far tomorrow. Closest games:*`);
     expect(spec.body).toContain(`${TAG} far`);
-    expect(spec.body).toContain('https://rallysports.ae/event/');
+    expect(spec.body).toContain('https://backend2.rallysports.ae/event/');
   });
 
   test('nothing in that area: shows the sport elsewhere', async () => {

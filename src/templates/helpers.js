@@ -270,6 +270,8 @@ function renderEventCard(ev, timeZone) {
   const spotsLeft = Math.max(0, totalSpots - booked);
   const isFull = totalSpots > 0 && spotsLeft === 0;
   const price = ev.eventPricePerGuest || ev.gameJoinPrice || 0;
+  // A tiered event shows its price range (the lowest price is already in eventPricePerGuest)
+  const priceLabel = ev.hasTiers && ev.eventPriceMax > price ? `${price} - ${ev.eventPriceMax}` : price;
   const isFree = price === 0;
   const location = ev.eventLocation || ev.gameLocationArena || 'Location TBD';
   const startRaw = ev.eventDateTime || ev.gameStartDate;
@@ -334,7 +336,7 @@ function renderEventCard(ev, timeZone) {
       <div class="event-card-bottom-right">
         <div class="price-badge">
           <img src="/public/webapp/assets/dhiram.png" width="14" height="14" alt="AED" />
-          <span class="price-val">${price}</span>
+          <span class="price-val">${priceLabel}</span>
         </div>
       </div>
     </div>

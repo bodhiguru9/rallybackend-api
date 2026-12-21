@@ -40,7 +40,14 @@ class Event {
     this.eventMaxAge = data.eventMaxAge || null; // Maximum age
     this.eventLevelRestriction = data.eventLevelRestriction || null; // Level restriction
     this.eventMaxGuest = data.eventMaxGuest; // Maximum guests/spots available
-    this.eventPricePerGuest = data.eventPricePerGuest || 0; // Price per guest
+    this.eventPricePerGuest = data.eventPricePerGuest || 0; // Price per guest (for a tiered event: the lowest tier price)
+    // Price tiers (see utils/pricingTiers.js). Only present on a tiered event: capacity and price above are derived from them.
+    if (Array.isArray(data.pricingTiers) && data.pricingTiers.length > 0) {
+      this.pricingTiers = data.pricingTiers;
+      this.hasTiers = true;
+      this.eventPriceMin = data.eventPriceMin;
+      this.eventPriceMax = data.eventPriceMax;
+    }
     this.IsPrivateEvent = data.IsPrivateEvent !== undefined ? data.IsPrivateEvent : false; // Boolean: true or false
     this.eventOurGuestAllowed = data.eventOurGuestAllowed !== undefined ? data.eventOurGuestAllowed : false; // Boolean: true or false
     this.eventApprovalReq = data.eventApprovalReq !== undefined ? data.eventApprovalReq : false; // Boolean: true or false
@@ -108,6 +115,9 @@ class Event {
       eventLevelRestriction: event.eventLevelRestriction,
       eventMaxGuest: event.eventMaxGuest,
       eventPricePerGuest: event.eventPricePerGuest,
+      ...(event.hasTiers
+        ? { pricingTiers: event.pricingTiers, hasTiers: true, eventPriceMin: event.eventPriceMin, eventPriceMax: event.eventPriceMax }
+        : {}),
       IsPrivateEvent: event.IsPrivateEvent,
       eventOurGuestAllowed: event.eventOurGuestAllowed,
       eventApprovalReq: event.eventApprovalReq,

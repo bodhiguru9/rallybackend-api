@@ -3,6 +3,7 @@
  * promo fields, Stripe metadata and error responses are identical everywhere.
  */
 const { PromoError } = require('./pricing.service');
+const { TierError } = require('../utils/pricingTiers');
 const promoRedemption = require('./promoRedemption.service');
 const Booking = require('../models/Booking');
 const Payment = require('../models/Payment');
@@ -33,7 +34,7 @@ function extractCodes(req) {
 
 /** Respond to a PromoError (stable `code` for the app). Returns true if it was one. */
 function respondIfPromoError(res, err) {
-  if (err instanceof PromoError) {
+  if (err instanceof PromoError || err instanceof TierError) {
     res.status(err.statusCode || 400).json({ success: false, error: err.message, message: err.message, code: err.code });
     return true;
   }

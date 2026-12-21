@@ -8,6 +8,8 @@ const Payment = require('../../models/Payment');
 const { validateEvent, validateEventFilters } = require('../../validators/event.validator');
 const { uploadEventMedia } = require('../../middleware/eventUpload');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
+const eventTiersService = require('../../services/eventTiers.service');
+const pricingTiers = require('../../utils/pricingTiers');
 const { processEventData, formatEventResponse, calculateEventStatus } = require('../../utils/eventFields');
 const { applyEventSelections, resolveEventSponsors } = require('../../utils/eventSelections');
 const fs = require('fs');
@@ -125,6 +127,17 @@ const createEvent = async (req, res, next) => {
 
       const processedData = processEventData(req.body, organiserData);
 
+      // Price tiers: validated here; they decide the event's capacity and price (see utils/pricingTiers.js)
+      delete processedData.pricingTiers;
+      try {
+        Object.assign(processedData, eventTiersService.prepareTiersForCreate(req.body.pricingTiers, processedData.eventDateTime));
+      } catch (tierError) {
+        if (tierError instanceof eventTiersService.EventTiersError) {
+          return res.status(400).json({ success: false, error: tierError.errors, code: tierError.code });
+        }
+        throw tierError;
+      }
+
       // Handle draft saving - if eventSavedraft is true, save as draft but don't make it live
       // The processEventData function already handles this, but we ensure it's set correctly
       if (req.body.eventSavedraft === 'true' || req.body.eventSavedraft === true ||
@@ -229,6 +242,10 @@ const createEvent = async (req, res, next) => {
         if (occurrenceDates.length === 0) {
           // Fallback to single event if we couldn't compute any occurrences
           const event = await Event.create(eventData);
+          if (eventData.pricingTiers) {
+            await eventTiersService.rememberTiers(req.user.id, eventData.pricingTiers);
+            await eventTiersService.seedOccupancy(event);
+          }
           return res.status(201).json({
             success: true,
             message: 'Event created successfully',
@@ -267,6 +284,8 @@ const createEvent = async (req, res, next) => {
             // Standalone event — no frequency marker, no occurrenceStart needed for joins
             eventFrequency: [],
             eventStatus: calculateEventStatus(occStart),
+            // each copy is its own event: an early bird ends as long before ITS start as the original did
+            ...(eventData.pricingTiers ? { pricingTiers: eventTiersService.shiftTierDates(eventData.pricingTiers, offsetMs) } : {}),
           };
 
           const eventInstance = new Event(docData);
@@ -278,6 +297,10 @@ const createEvent = async (req, res, next) => {
 
         // Batch insert
         await eventsCollection.insertMany(batchDocs);
+        if (eventData.pricingTiers) {
+          await eventTiersService.rememberTiers(req.user.id, eventData.pricingTiers);
+          await Promise.all(batchDocs.map((doc) => eventTiersService.seedOccupancy(doc)));
+        }
 
         // Increment organiser events count by the number of created events
         await Event.updateEventsCount(req.user.id, batchDocs.length);
@@ -297,6 +320,10 @@ const createEvent = async (req, res, next) => {
       // Non-recurring: create a single event (original path)
       // -----------------------------------------------------------------------
       const event = await Event.create(eventData);
+      if (eventData.pricingTiers) {
+        await eventTiersService.rememberTiers(req.user.id, eventData.pricingTiers);
+        await eventTiersService.seedOccupancy(event);
+      }
 
       res.status(201).json({
         success: true,
@@ -355,10 +382,109 @@ const getEventDetails = async (req, res, next) => {
       }
     }
 
-    // Get creator/organiser details (only required fields)
-    const creator = await User.findById(event.creatorId);
-    let creatorData = null;
+    // Use MongoDB ObjectId from found event for database operations
+    const mongoEventId = event._id;
 
+    // Support both old and new field names for backward compatibility
+    const isPrivate = event.IsPrivateEvent !== undefined ? event.IsPrivateEvent : (event.visibility === 'private');
+    const approvalRequired = event.eventApprovalRequired === true || event.eventApprovalReq === true;
+    const maxGuest = event.eventMaxGuest !== undefined ? event.eventMaxGuest : (event.gameSpots || 0);
+
+    // Get actual booked participants count (more accurate than eventTotalAttendNumber)
+    const isRecurringEvent = Array.isArray(event.eventFrequency) && event.eventFrequency.length > 0;
+    const occurrenceQuery = req.query.occurrenceStart || (isRecurringEvent ? event.eventDateTime : null);
+    const isOrganiserViewer = !!req.user && req.user.id === event.creatorId.toString();
+    const simpleFlow = !isPrivate && !approvalRequired;
+
+    // Price tiers: ready-to-render tiers (status, spots left, what THIS player may still book). One read of the
+    // seat-counter document (plus the player's own join).
+    const readTiers = async () => {
+      if (!pricingTiers.hasTiers(event)) return { tiers: [], organiserTiers: null };
+      const tierOccurrence = req.query.occurrenceStart || event.eventDateTime || null;
+      const [occupancy, myJoin] = await Promise.all([
+        EventJoin.getOccupancy(mongoEventId, tierOccurrence),
+        req.user ? EventJoin.getJoin(req.user.id, mongoEventId, tierOccurrence) : null,
+      ]);
+      const tiers = pricingTiers.buildPublicTiers(event, occupancy, new Date(), myJoin && myJoin.tierSeats);
+      // the organiser also gets every tier as stored (closed ones too) with what each has sold, to edit them
+      const organiserTiers = isOrganiserViewer
+        ? event.pricingTiers.map((t) => ({ ...t, sold: Number(occupancy && occupancy.tiers && occupancy.tiers[t.tierId]) || 0 }))
+        : null;
+      return { tiers, organiserTiers };
+    };
+
+    // Everything the signed-in player's status needs. These reads do not depend on each other (or on the
+    // seat counts), so they run together; the status itself is worked out afterwards from the results.
+    const readPlayerState = async () => {
+      const db = getDB();
+      const userObjectId = new ObjectId(req.user.id);
+      const [hasJoined, paymentDone, joinRecord, paymentInfo, waitlistItem, inWaitlist, activeReq] = await Promise.all([
+        EventJoin.hasJoined(req.user.id, mongoEventId),
+        // a confirmed booking (best effort: a failed read counts as not paid, as before)
+        db.collection('bookings')
+          .findOne({ userId: userObjectId, eventId: mongoEventId, status: 'booked' })
+          .then((booked) => !!booked)
+          .catch(() => false),
+        db.collection('eventJoins')
+          .findOne({ userId: userObjectId, eventId: mongoEventId })
+          .catch((joinError) => {
+            console.error('Error fetching join record:', joinError);
+            return null;
+          }),
+        (async () => {
+          try {
+            // the player's newest booking for this event, then its payment
+            const related = await db.collection('bookings').findOne(
+              { userId: userObjectId, eventId: mongoEventId },
+              { sort: { createdAt: -1 } }
+            );
+            if (!related) return { related: null };
+            const eventPrice = event.eventPricePerGuest || event.gameJoinPrice || 0;
+            let payment = null;
+            let paymentFailed = false;
+            if (eventPrice > 0 && related.paymentId) {
+              try {
+                payment = await Payment.findById(related.paymentId);
+              } catch (paymentError) {
+                console.error('Error fetching payment details:', paymentError);
+                paymentFailed = true;
+              }
+            }
+            return { related, payment, paymentFailed };
+          } catch (paymentError) {
+            // If there's an error fetching payment details, just log it and continue
+            console.error('Error fetching payment details:', paymentError);
+            return null;
+          }
+        })(),
+        simpleFlow
+          ? db.collection('waitlist').findOne({ userId: userObjectId, eventId: mongoEventId })
+          : null,
+        simpleFlow ? null : Waitlist.isInWaitlist(req.user.id, mongoEventId),
+        simpleFlow ? null : EventJoinRequest.findActiveByUserAndEvent(req.user.id, mongoEventId),
+      ]);
+      return { hasJoined, paymentDone, joinRecord, paymentInfo, waitlistItem, inWaitlist, activeReq };
+    };
+
+    const [creator, [participantsCount, participants], [waitlistCount, waitlist], tierData, playerState] = await Promise.all([
+      // creator/organiser details (only required fields are used below)
+      User.findById(event.creatorId),
+      // participants are hidden on private events, except from their creator
+      !isPrivate || isOrganiserViewer
+        ? Promise.all([
+          EventJoin.getParticipantCount(mongoEventId, occurrenceQuery),
+          EventJoin.getEventParticipants(mongoEventId, occurrenceQuery, 50, 0), // first 50 participants
+        ])
+        : [0, []],
+      // waitlist (for private or approval-required events when user is creator)
+      (isPrivate || approvalRequired) && isOrganiserViewer
+        ? Promise.all([Waitlist.getWaitlistCount(mongoEventId), Waitlist.getEventWaitlist(mongoEventId, 50, 0)])
+        : [0, []],
+      readTiers(),
+      req.user ? readPlayerState() : null,
+    ]);
+
+    let creatorData = null;
     if (creator && creator.userType === 'organiser') {
       creatorData = {
         userId: creator.userId,
@@ -373,36 +499,17 @@ const getEventDetails = async (req, res, next) => {
       };
     }
 
-    // Use MongoDB ObjectId from found event for database operations
-    const mongoEventId = event._id;
-
-    // Support both old and new field names for backward compatibility
-    const isPrivate = event.IsPrivateEvent !== undefined ? event.IsPrivateEvent : (event.visibility === 'private');
-    const approvalRequired = event.eventApprovalRequired === true || event.eventApprovalReq === true;
-    const maxGuest = event.eventMaxGuest !== undefined ? event.eventMaxGuest : (event.gameSpots || 0);
-
-    // Get actual booked participants count (more accurate than eventTotalAttendNumber)
-    const isRecurringEvent = Array.isArray(event.eventFrequency) && event.eventFrequency.length > 0;
-    const occurrenceQuery = req.query.occurrenceStart || (isRecurringEvent ? event.eventDateTime : null);
-    let participantsCount = 0;
-    let participants = [];
-    if (!isPrivate || (req.user && req.user.id === event.creatorId.toString())) {
-      participantsCount = await EventJoin.getParticipantCount(mongoEventId, occurrenceQuery);
-      participants = await EventJoin.getEventParticipants(mongoEventId, occurrenceQuery, 50, 0); // Get first 50 participants
-    }
-
-    // Get waitlist count (for private or approval-required events when user is creator)
-    let waitlistCount = 0;
-    let waitlist = [];
-    if ((isPrivate || approvalRequired) && req.user && req.user.id === event.creatorId.toString()) {
-      waitlistCount = await Waitlist.getWaitlistCount(mongoEventId);
-      waitlist = await Waitlist.getEventWaitlist(mongoEventId, 50, 0); // Get first 50 waitlist items
-    }
-
     // Calculate exact spots information from true participant count
     const spotsBooked = participantsCount;
-    const spotsFull = spotsBooked >= maxGuest;
-    const availableSpots = Math.max(0, maxGuest - spotsBooked);
+    let spotsFull = spotsBooked >= maxGuest;
+    let availableSpots = Math.max(0, maxGuest - spotsBooked);
+    // A tiered event is full when no tier can be bought any more (an early bird that ended with seats left
+    // over does not keep it open), and only the seats that can still be bought are available
+    if (tierData.tiers.length > 0) {
+      const tiered = pricingTiers.tieredAvailability(tierData.tiers, availableSpots);
+      spotsFull = tiered.isFull;
+      availableSpots = tiered.isFull ? 0 : tiered.seatsLeft;
+    }
     const spotsLeft = availableSpots;
 
     // Get user's join status if authenticated (also exposed as userStatus)
@@ -411,30 +518,14 @@ const getEventDetails = async (req, res, next) => {
     let isPending = null;
     let isLeave = null;
     if (req.user) {
-      if (!isPrivate && !approvalRequired) {
-        const hasJoined = await EventJoin.hasJoined(req.user.id, mongoEventId);
+      const { hasJoined, paymentDone, waitlistItem, inWaitlist: privateInWaitlist, activeReq } = playerState;
+      // If request accepted but payment not done yet, treat as not joined. Fully joined = joined AND payment
+      // done if the event has a price.
+      const joinedAfterPayment = hasJoined && (event.gameJoinPrice ? paymentDone : true);
 
-        // Fetch waitlist item to check status
-        const db = getDB();
-        const waitlistCollection = db.collection('waitlist');
-        const userObjectId = new ObjectId(req.user.id);
-        const waitlistItem = await waitlistCollection.findOne({
-          userId: userObjectId,
-          eventId: mongoEventId,
-        });
-
+      if (simpleFlow) {
         const inWaitlist = waitlistItem && waitlistItem.status === 'pending';
         const isAcceptedWaitlist = waitlistItem && waitlistItem.status === 'accepted';
-
-        // Check payment status
-        let paymentDone = false;
-        try {
-          const bookingsCollection = db.collection('bookings');
-          const booked = await bookingsCollection.findOne({ userId: userObjectId, eventId: mongoEventId, status: 'booked' });
-          paymentDone = !!booked;
-        } catch (e) { }
-
-        const joinedAfterPayment = hasJoined && (event.gameJoinPrice ? paymentDone : true);
         const isAcceptedButUnpaid = isAcceptedWaitlist && !joinedAfterPayment;
 
         userJoinStatus = {
@@ -456,25 +547,6 @@ const getEventDetails = async (req, res, next) => {
         isLeave = !joinedAfterPayment && !inWaitlist && !isAcceptedWaitlist;
       } else {
         // Private or approval-required event
-        const inWaitlist = await Waitlist.isInWaitlist(req.user.id, mongoEventId);
-        const activeReq = await EventJoinRequest.findActiveByUserAndEvent(req.user.id, mongoEventId);
-        const hasJoined = await EventJoin.hasJoined(req.user.id, mongoEventId);
-
-        // If request accepted but payment not done yet, treat as not joined.
-        let paymentDone = false;
-        try {
-          const db = getDB();
-          const bookingsCollection = db.collection('bookings');
-          const userObjectId = new ObjectId(req.user.id);
-          const booked = await bookingsCollection.findOne({ userId: userObjectId, eventId: mongoEventId, status: 'booked' });
-          paymentDone = !!booked;
-        } catch (e) {
-          // best effort
-        }
-
-        // Check if user has fully joined (joined AND payment done if event has price)
-        const joinedAfterPayment = hasJoined && (event.gameJoinPrice ? paymentDone : true);
-
         // isPending should be true if:
         // - User has NOT fully joined (payment not done), AND
         // - User has an active request (pending or accepted) OR is in waitlist
@@ -483,27 +555,23 @@ const getEventDetails = async (req, res, next) => {
 
         userJoinStatus = {
           hasJoined: joinedAfterPayment,
-          inWaitlist,
+          inWaitlist: privateInWaitlist,
           hasRequest: hasActiveRequest,
           requestStatus: activeReq?.status || null,
-          canRequest: !joinedAfterPayment && !inWaitlist && !hasActiveRequest,
+          canRequest: !joinedAfterPayment && !privateInWaitlist && !hasActiveRequest,
           action: joinedAfterPayment
             ? 'joined'
             : isAcceptedButUnpaid
               ? 'payment-pending'
-              : (inWaitlist || hasActiveRequest)
+              : (privateInWaitlist || hasActiveRequest)
                 ? 'requested'
                 : 'request-join',
         };
 
         // isJoined: true only if user has joined AND payment is done (if event has price)
         isJoined = joinedAfterPayment;
-
-        // isPending: true if user has NOT fully joined AND has pending request/waitlist
-        // This includes: pending requests, accepted requests (payment pending), or waitlist
-        isPending = !joinedAfterPayment && (inWaitlist || hasActiveRequest);
-
-        isLeave = !joinedAfterPayment && !inWaitlist && !hasActiveRequest;
+        isPending = !joinedAfterPayment && (privateInWaitlist || hasActiveRequest);
+        isLeave = !joinedAfterPayment && !privateInWaitlist && !hasActiveRequest;
       }
     } else {
       // Not authenticated - show appropriate action based on visibility
@@ -521,97 +589,66 @@ const getEventDetails = async (req, res, next) => {
     let paymentDetails = null;
     let bookingDetails = null;
 
-    if (req.user) {
-      try {
-        // Find user's booking for this event
-        const userBookings = await Booking.findByUser(req.user.id, null, 100, 0);
-        const relatedBooking = userBookings.find(
-          (booking) => booking.eventId.toString() === mongoEventId.toString()
-        );
+    if (req.user && playerState && playerState.paymentInfo) {
+      const { related: relatedBooking, payment, paymentFailed } = playerState.paymentInfo;
+      const eventPrice = event.eventPricePerGuest || event.gameJoinPrice || 0;
 
-        if (relatedBooking) {
-          bookingDetails = {
-            bookingId: relatedBooking.bookingId,
-            status: relatedBooking.status, // pending/booked/cancelled/failed
-            joinedAt: null, // Will be set if we can get it from EventJoin
-          };
-
-          // Try to get joinedAt from EventJoin
-          if (isJoined) {
-            try {
-              const db = getDB();
-              const joinsCollection = db.collection('eventJoins');
-              const userObjectId = new ObjectId(req.user.id);
-              const joinRecord = await joinsCollection.findOne({
-                userId: userObjectId,
-                eventId: mongoEventId,
-              });
-              if (joinRecord) {
-                bookingDetails.joinedAt = joinRecord.joinedAt || joinRecord.createdAt;
-              }
-            } catch (joinError) {
-              // If there's an error, just skip joinedAt
-              console.error('Error fetching join record:', joinError);
-            }
-          }
-
-          // Check if event is free (price is 0)
-          const eventPrice = event.eventPricePerGuest || event.gameJoinPrice || 0;
-
-          if (eventPrice > 0 && relatedBooking.paymentId) {
-            // Fetch payment details
-            const payment = await Payment.findById(relatedBooking.paymentId);
-
-            if (payment) {
-              // Map payment status to user-friendly values
-              const paymentStatusMap = {
-                'pending': 'pending',
-                'success': 'done',
-                'failed': 'cancelled',
-                'refunded': 'cancelled'
-              };
-
-              paymentStatus = paymentStatusMap[payment.status] || payment.status;
-
-              paymentDetails = {
-                paymentId: payment.paymentId,
-                amount: payment.amount,
-                discountAmount: payment.discountAmount || 0,
-                finalAmount: payment.finalAmount,
-                promoCode: payment.promoCode || null,
-                status: payment.status, // Original status from payment
-                paymentMethod: payment.paymentMethod || 'stripe',
-                createdAt: payment.createdAt,
-                updatedAt: payment.updatedAt,
-              };
-            } else {
-              // Payment ID exists but payment not found - might be pending
-              paymentStatus = 'pending';
-            }
-          } else if (eventPrice === 0) {
-            // Free event - payment not required, but user has joined
-            paymentStatus = 'done';
-          } else if (relatedBooking.status === 'booked') {
-            // Booking is confirmed but no payment record - likely free event or payment completed
-            paymentStatus = 'done';
-          } else if (relatedBooking.status === 'pending') {
-            // Booking is pending - payment might be pending
-            paymentStatus = 'pending';
-          } else if (relatedBooking.status === 'cancelled' || relatedBooking.status === 'failed') {
-            // Booking is cancelled or failed
-            paymentStatus = 'cancelled';
-          }
-        } else {
-          // No booking found but user might have joined - check if it's a free event
-          const eventPrice = event.eventPricePerGuest || event.gameJoinPrice || 0;
-          if (eventPrice === 0 && isJoined) {
-            paymentStatus = 'done'; // Free event, no payment needed
-          }
+      if (relatedBooking) {
+        bookingDetails = {
+          bookingId: relatedBooking.bookingId,
+          status: relatedBooking.status, // pending/booked/cancelled/failed
+          joinedAt: null,
+        };
+        const joinRecord = playerState.joinRecord;
+        if (isJoined && joinRecord) {
+          bookingDetails.joinedAt = joinRecord.joinedAt || joinRecord.createdAt;
         }
-      } catch (paymentError) {
-        // If there's an error fetching payment details, just log it and continue
-        console.error('Error fetching payment details:', paymentError);
-        // Keep default values
+
+        if (paymentFailed) {
+          // payment could not be read: keep the default status
+        } else if (eventPrice > 0 && relatedBooking.paymentId) {
+          if (payment) {
+            // Map payment status to user-friendly values
+            const paymentStatusMap = {
+              'pending': 'pending',
+              'success': 'done',
+              'failed': 'cancelled',
+              'refunded': 'cancelled'
+            };
+
+            paymentStatus = paymentStatusMap[payment.status] || payment.status;
+
+            paymentDetails = {
+              paymentId: payment.paymentId,
+              amount: payment.amount,
+              discountAmount: payment.discountAmount || 0,
+              finalAmount: payment.finalAmount,
+              promoCode: payment.promoCode || null,
+              status: payment.status, // Original status from payment
+              paymentMethod: payment.paymentMethod || 'stripe',
+              createdAt: payment.createdAt,
+              updatedAt: payment.updatedAt,
+            };
+          } else {
+            // Payment ID exists but payment not found - might be pending
+            paymentStatus = 'pending';
+          }
+        } else if (eventPrice === 0) {
+          // Free event - payment not required, but user has joined
+          paymentStatus = 'done';
+        } else if (relatedBooking.status === 'booked') {
+          // Booking is confirmed but no payment record - likely free event or payment completed
+          paymentStatus = 'done';
+        } else if (relatedBooking.status === 'pending') {
+          // Booking is pending - payment might be pending
+          paymentStatus = 'pending';
+        } else if (relatedBooking.status === 'cancelled' || relatedBooking.status === 'failed') {
+          // Booking is cancelled or failed
+          paymentStatus = 'cancelled';
+        }
+      } else if (eventPrice === 0 && isJoined) {
+        // No booking found but user might have joined - free event, no payment needed
+        paymentStatus = 'done';
       }
     }
 
@@ -624,7 +661,8 @@ const getEventDetails = async (req, res, next) => {
       approvalStatus: approvalRequired ? 'required' : 'not_required',
       creator: creatorData,
       sponsors: resolveEventSponsors(event, creator),
-      participants: participants,
+      // which price tier each player holds is only for the organiser
+      participants: isOrganiserViewer ? participants : participants.map(({ tierSeats, ...rest }) => rest),
       participantsCount: participantsCount,
       waitlist: waitlist,
       waitlistCount: waitlistCount,
@@ -639,6 +677,9 @@ const getEventDetails = async (req, res, next) => {
         spotsLeft: spotsLeft,
         spotsFull: spotsFull,
       },
+      ...(tierData.tiers.length > 0 || tierData.organiserTiers
+        ? { tiers: tierData.tiers, ...(tierData.organiserTiers ? { pricingTiers: tierData.organiserTiers } : {}) }
+        : {}),
       availableSpots: availableSpots,
       isFull: spotsFull, // Keep for backward compatibility
       ...(bookingDetails && { booking: bookingDetails }),

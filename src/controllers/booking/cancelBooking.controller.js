@@ -115,7 +115,10 @@ const cancelBooking = async (req, res, next) => {
     let refundEligible = false;
     let refundReason = 'No refund applicable';
     let refundData = null;
-    let addOnSummary = { count: 0, refundedTotal: 0, details: [] };
+    let addOnSummary = { count: 0, refundedTotal: 0, vatRetainedTotal: 0, details: [] };
+    // What the original booking itself got back (the added guests' refunds are in addOnSummary)
+    let primaryRefundAmount = 0;
+    let primaryVatRetained = 0;
 
     // Cancelling a booking that was never paid: give its promo reservation back now instead of waiting for the sweeper
     if (booking.status === 'pending') {
@@ -231,24 +234,9 @@ const cancelBooking = async (req, res, next) => {
                   await giveBackPromo(booking._id);
                   refundReason = `Booking refund of AED ${refundAmount} processed successfully (5% VAT of AED ${vatAmount} is non-refundable)`;
 
-                  // Send in-app notification to player
-                  try {
-                    await Notification.create(
-                      userId,
-                      'refund_initiated',
-                      'Refund Initiated',
-                      `Your refund of AED ${refundAmount} for ${event.eventName || 'the event'} has been initiated (5% VAT of AED ${vatAmount} is non-refundable) and should reflect in your account soon.`,
-                      {
-                        eventId: booking.eventId,
-                        bookingId: booking._id || bookingId,
-                        refundAmount: refundAmount,
-                        vatRetained: vatAmount,
-                        eventName: event.eventName,
-                      }
-                    );
-                  } catch (notificationError) {
-                    console.error('Failed to send refund notification:', notificationError.message);
-                  }
+                  // The player's refund notification is sent once below, with the guests' refunds added in
+                  primaryRefundAmount = refundAmount;
+                  primaryVatRetained = vatAmount;
 
                   refundData = {
                     refundId: refund.id,
@@ -311,6 +299,11 @@ const cancelBooking = async (req, res, next) => {
         console.log('User not found in EventJoin (may have been removed already):', leaveError.message);
       }
 
+      // Totals across the original booking and the guests added after it
+      const totalRefunded = Math.round((primaryRefundAmount + addOnSummary.refundedTotal) * 100) / 100;
+      const totalVatRetained = Math.round((primaryVatRetained + addOnSummary.vatRetainedTotal) * 100) / 100;
+      const anyRefundProcessed = refundProcessed || addOnSummary.refundedTotal > 0;
+
       // Final Notifications
       try {
         const playerName = req.user.fullName || 'A player';
@@ -333,8 +326,25 @@ const cancelBooking = async (req, res, next) => {
           }
         );
 
-        // 2. In-app: Notify Player - only if NOT already getting refund_initiated
-        if (!refundProcessed) {
+        // 2. In-app: Notify Player. One refund notice for the whole party: the original booking plus every added guest
+        if (anyRefundProcessed) {
+          const guestPart = addOnSummary.refundedTotal > 0
+            ? ` (AED ${primaryRefundAmount} for your booking + AED ${addOnSummary.refundedTotal} for your added guests)`
+            : '';
+          await Notification.create(
+            userId,
+            'refund_initiated',
+            'Refund Initiated',
+            `Your refund of AED ${totalRefunded} for ${eventTitle}${guestPart} has been initiated (5% VAT of AED ${totalVatRetained} is non-refundable) and should reflect in your account soon.`,
+            {
+              eventId: booking.eventId,
+              bookingId: booking._id || bookingId,
+              refundAmount: totalRefunded,
+              vatRetained: totalVatRetained,
+              eventName: event.eventName,
+            }
+          );
+        } else {
           await Notification.create(
             userId,
             'booking_cancelled',
@@ -361,7 +371,11 @@ const cancelBooking = async (req, res, next) => {
             user: playerUser,
             event,
             booking,
-            refundMessage: refundProcessed ? refundReason : null,
+            refundMessage: anyRefundProcessed
+              ? (addOnSummary.refundedTotal > 0
+                ? `Refund of AED ${totalRefunded} processed (AED ${primaryRefundAmount} for your booking + AED ${addOnSummary.refundedTotal} for your added guests; 5% VAT of AED ${totalVatRetained} is non-refundable)`
+                : refundReason)
+              : null,
           }).catch((playerNotifError) => {
             console.error('Player cancellation email/WhatsApp failed:', playerNotifError.message);
           });
@@ -405,7 +419,7 @@ const cancelBooking = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: refundProcessed
+      message: (refundProcessed || addOnSummary.refundedTotal > 0)
         ? 'Booking cancelled and refund processed successfully'
         : 'Booking cancelled successfully',
       data: {
@@ -422,6 +436,8 @@ const cancelBooking = async (req, res, next) => {
           paymentId: payment ? payment.paymentId : null,
           paymentStatusBeforeCancel: payment ? payment.status : null,
           details: refundData,
+          // Original booking + added guests, 5% VAT excluded
+          totalRefunded: Math.round((primaryRefundAmount + addOnSummary.refundedTotal) * 100) / 100,
         },
         // Guests added after booking are cancelled with the party; their payments are refunded separately
         addOns: {

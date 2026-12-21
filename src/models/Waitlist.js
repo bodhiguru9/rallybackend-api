@@ -217,7 +217,10 @@ class Waitlist {
     const currentJoinedCount = await EventJoin.getParticipantCount(event._id, occurrenceStart);
     const maxGuest = event.eventMaxGuest !== undefined ? event.eventMaxGuest : (event.gameSpots || 0);
     
-    if (currentJoinedCount >= maxGuest) {
+    const tieredFull = require('../utils/pricingTiers').hasTiers(event)
+      ? await require('../services/eventTiers.service').isTieredEventFull(event, occurrenceStart)
+      : false;
+    if (currentJoinedCount >= maxGuest || tieredFull) {
       const err = new Error('Event is full. All spots have been booked.');
       err.code = 'EVENT_FULL';
       throw err;

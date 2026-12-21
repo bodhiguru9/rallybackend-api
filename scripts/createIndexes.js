@@ -80,6 +80,12 @@ const INDEX_SPEC = {
     { key: { ownerType: 1, ownerId: 1, archivedAt: 1, createdAt: -1 } },
   ],
 
+  // An organiser's saved price tiers (reusable on their events)
+  pricingTierTemplates: [
+    { key: { organiserId: 1, archivedAt: 1, lastUsedAt: -1 } },
+    { key: { organiserId: 1, nameKey: 1, price: 1 }, options: { unique: true } },
+  ],
+
   promoRedemptions: [
     { key: { redemptionId: 1 }, options: { unique: true } },
     { key: { promoCodeId: 1, status: 1 } },

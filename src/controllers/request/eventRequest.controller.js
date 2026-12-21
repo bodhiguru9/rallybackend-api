@@ -6,6 +6,8 @@ const Notification = require('../../models/Notification');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
 const { getPaginationParams, createPaginationResponse } = require('../../utils/pagination');
 const { validateAgeForEvent } = require('../../utils/ageRestriction');
+const { hasTiers } = require('../../utils/pricingTiers');
+const eventTiersService = require('../../services/eventTiers.service');
 const {
   sendWaitlistJoinNotificationToHost,
 } = require('../../services/eventNotification.service');
@@ -58,7 +60,10 @@ const joinWaitlist = async (req, res, next) => {
     
     // Check actual booked spots (more accurate than eventTotalAttendNumber)
     const currentJoinedCount = await EventJoin.getParticipantCount(event._id);
-    const spotsFull = currentJoinedCount >= maxGuest;
+    // A tiered event is full when no tier can be bought any more (not only when every seat is taken)
+    const spotsFull = hasTiers(event)
+      ? await eventTiersService.isTieredEventFull(event)
+      : currentJoinedCount >= maxGuest;
 
     // Waitlist API is ONLY for events that are FULL (all spots booked)
     // If event is private, user should use private event join API instead

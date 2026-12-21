@@ -30,6 +30,7 @@ const {
   supersedePendingBooking,
 } = require('../../services/promoCheckout.service');
 const { findEventById } = require('../../utils/eventHelper');
+const pricingTiers = require('../../utils/pricingTiers');
 const { getDB } = require('../../config/database');
 
 const sameId = (a, b) => !!a && !!b && String(a) === String(b);
@@ -86,8 +87,9 @@ const getAddGuestsInfo = wrap(async (req, res) => {
     if (!Number.isInteger(seats) || seats < 1) {
       throw new svc.GuestError(400, 'INVALID_SEATS', 'Choose at least one guest to add');
     }
-    data.spots = await svc.assertCanAdd(ctx, seats);
-    const { quote } = await svc.quoteAddOn(ctx, req.user.id, seats, extractCodes(req));
+    const tierId = req.query.tierId || null;
+    data.spots = await svc.assertCanAdd(ctx, seats, tierId);
+    const { quote } = await svc.quoteAddOn(ctx, req.user.id, seats, extractCodes(req), tierId);
     data.quote = { seats, ...quoteView(quote), isFree: Math.round(quote.finalAmount * 100) <= 0 };
   }
   res.status(200).json({ success: true, data });
@@ -172,7 +174,8 @@ const addGuests = wrap(async (req, res) => {
   const ctx = await svc.loadPartyContext({ userId, bookingId: req.params.bookingId });
   const { booking: primary, event } = ctx;
   const { seats, guests } = svc.parseGuests(req.body);
-  await svc.assertCanAdd(ctx, seats);
+  const tierId = req.body.tierId || null;
+  await svc.assertCanAdd(ctx, seats, tierId);
 
   const user = await User.findById(userId);
   if (!user) throw new svc.GuestError(404, 'USER_NOT_FOUND', 'User not found');
@@ -215,7 +218,8 @@ const addGuests = wrap(async (req, res) => {
   }
 
   // Server-side price at this moment (event price x seats, promo codes, VAT)
-  const { quote, validated, target } = await svc.quoteAddOn(ctx, userId, seats, codes);
+  const { quote, validated, target } = await svc.quoteAddOn(ctx, userId, seats, codes, tierId);
+  const tierFields = pricingTiers.tierSnapshot(target.tier) || {};
   const promoFields = buildPromoFields(quote, validated);
   const amountInCents = Math.round(quote.finalAmount * 100);
   const isFree = amountInCents <= 0;
@@ -243,6 +247,7 @@ const addGuests = wrap(async (req, res) => {
     vatAmount: promoFields.vatAmount,
     rallyFundedDiscount: promoFields.rallyFundedDiscount,
     organiserFundedDiscount: promoFields.organiserFundedDiscount,
+    ...tierFields,
   });
 
   const abandon = async (reason) => {
@@ -322,6 +327,7 @@ const addGuests = wrap(async (req, res) => {
         stripePaymentIntentId: `free_${booking.bookingId}`, // synthetic: keeps the unique index happy; not a Stripe id
         paymentMethod: 'promo_free',
         status: 'success',
+        ...tierFields,
         metadata: buildPromoMetadata(quote, event.creatorId),
       });
       await promoRedemption.attach(redemptions.map((r) => r._id), { paymentId: freePayment._id });
@@ -412,6 +418,7 @@ const addGuests = wrap(async (req, res) => {
     organiserFundedDiscount: promoFields.organiserFundedDiscount,
     stripePaymentIntentId: paymentIntent.id,
     status: 'pending',
+    ...tierFields,
     metadata,
   });
 

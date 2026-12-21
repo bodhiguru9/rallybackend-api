@@ -1,3 +1,4 @@
+const { hasTiers } = require('../../utils/pricingTiers');
 const Event = require('../../models/Event');
 const EventJoin = require('../../models/EventJoin');
 const Waitlist = require('../../models/Waitlist');
@@ -115,6 +116,16 @@ if (new Date() > eventEndTimeForJoining) {
           : 'This event requires organiser approval. Please use the join-request endpoint instead.',
         action: 'join-request',
         joinRequestEndpoint: `/api/events/${eventId}/join-request`,
+      });
+    }
+
+    // A tiered event is always paid and every seat belongs to a tier: it can only be booked through the
+    // booking flow with a tierId, never through this direct (unpaid) join.
+    if (hasTiers(event)) {
+      return res.status(400).json({
+        success: false,
+        error: 'This event has price tiers. Choose a ticket and book it to join.',
+        code: 'TIER_REQUIRED',
       });
     }
 
@@ -447,9 +458,9 @@ if (!occurrenceStart) {
     // Use MongoDB ObjectId from found event
     const queryOccurrence = isRecurring ? occurrenceStart : null;
     const rawParticipants = await EventJoin.getEventParticipants(event._id, queryOccurrence, perPage, skip);
-    // Guest ids + phone numbers are only for the organiser (they remove / edit a specific guest by id)
+    // Guest ids + phone numbers (and which price tier each player holds) are only for the organiser (they remove / edit a specific guest by id)
     const viewerIsCreator = !!req.user && req.user.id === event.creatorId.toString();
-    const participants = viewerIsCreator ? rawParticipants : rawParticipants.map(({ guests, ...rest }) => rest);
+    const participants = viewerIsCreator ? rawParticipants : rawParticipants.map(({ guests, tierSeats, ...rest }) => rest);
     const totalCount = await EventJoin.getParticipantCount(event._id, queryOccurrence);
     const pagination = createPaginationResponse(totalCount, page, perPage);
 

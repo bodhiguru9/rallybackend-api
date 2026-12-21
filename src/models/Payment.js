@@ -16,6 +16,12 @@ class Payment {
     this.purchaseId = data.purchaseId || null;
     this.occurrenceStart = data.occurrenceStart || null;
     this.occurrenceEnd = data.occurrenceEnd || null;
+    // Price tier snapshot (tiered events only), copied from the booking / quote
+    if (data.tierId) {
+      this.tierId = data.tierId;
+      this.tierName = data.tierName || null;
+      this.unitPrice = data.unitPrice !== undefined ? data.unitPrice : null;
+    }
 
     this.amount = data.amount;
     this.discountAmount = data.discountAmount || 0;

@@ -138,8 +138,10 @@ const validateEvent = (data, isUpdate = false) => {
     }
   }
 
-  // Event max guest validation
-  if (!isUpdate && (!data.eventMaxGuest || isNaN(data.eventMaxGuest) || data.eventMaxGuest < 1)) {
+  // Event max guest validation. A tiered event's capacity is the sum of its tier spots, so it is not typed in.
+  const sentTiers = require('../utils/pricingTiers').parseTiersInput(data.pricingTiers);
+  const isTiered = Array.isArray(sentTiers) && sentTiers.length > 0;
+  if (!isUpdate && !isTiered && (!data.eventMaxGuest || isNaN(data.eventMaxGuest) || data.eventMaxGuest < 1)) {
     errors.push('Event max guest must be a positive number');
   }
 

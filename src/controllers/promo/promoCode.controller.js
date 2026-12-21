@@ -94,6 +94,7 @@ const quotePromo = async (req, res, next) => {
       occurrenceStart,
       packageId,
       guestsCount,
+      tierId,
       promoCodes,
       promoCode,
     } = req.body || {};
@@ -114,6 +115,7 @@ const quotePromo = async (req, res, next) => {
       occurrenceStart,
       packageId,
       guestsCount: guestsCount === undefined ? 1 : Number(guestsCount),
+      tierId,
       userId: req.user.id,
       codes,
     });

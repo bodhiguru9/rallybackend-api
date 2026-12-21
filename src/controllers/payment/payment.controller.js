@@ -1,6 +1,7 @@
 const stripe = require('stripe');
 const Payment = require('../../models/Payment');
 const pricingService = require('../../services/pricing.service');
+const pricingTiers = require('../../utils/pricingTiers');
 const promoRedemption = require('../../services/promoRedemption.service');
 const {
   extractCodes,
@@ -112,6 +113,7 @@ const createPaymentOrder = async (req, res, next) => {
         eventId: event._id,
         occurrenceStart: req.body.occurrenceStart || null,
         guestsCount: safeGuestsCount,
+        tierId: req.body.tierId || null,
         userId,
         codes: promoCodesRequested,
       });
@@ -271,6 +273,7 @@ const createPaymentOrder = async (req, res, next) => {
       rallyFundedDiscount: promoFields.rallyFundedDiscount,
       organiserFundedDiscount: promoFields.organiserFundedDiscount,
       stripePaymentIntentId: paymentIntent.id,
+      ...(pricingTiers.tierSnapshot(target.tier) || {}),
       status: 'pending',
     };
 
@@ -672,6 +675,7 @@ const verifyPayment = async (req, res, next) => {
                     guestsCount: existingBooking.guestsCount || 1,
                     guestInfo: existingBooking.guestInfo || [],
                     capacityLimit: maxGuest,
+                    ...pricingTiers.tierJoinOption(eventDoc, existingBooking),
                   }
                 );
 
@@ -762,6 +766,7 @@ const verifyPayment = async (req, res, next) => {
                   discountAmount: payment.discountAmount,
                   finalAmount: payment.finalAmount,
                   promoCode: payment.promoCode,
+                  ...(payment.tierId ? { tierId: payment.tierId, tierName: payment.tierName || null, unitPrice: payment.unitPrice !== undefined ? payment.unitPrice : null } : {}),
                   bookedAt: new Date(),
                 };
 
@@ -778,6 +783,7 @@ const verifyPayment = async (req, res, next) => {
                       guestsCount: bookingData.guestsCount || 1,
                       guestInfo: bookingData.guestInfo || [],
                       capacityLimit: fallbackMaxGuest,
+                      ...pricingTiers.tierJoinOption(event, bookingData),
                     }
                   );
 

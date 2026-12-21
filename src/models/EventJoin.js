@@ -53,8 +53,14 @@ if (existing) {
 // skip this entirely (unchanged behaviour).
 const capacityLimit = Number(extraData.capacityLimit);
 const guardEnabled = Number.isFinite(capacityLimit) && capacityLimit > 0;
+// Tiered event: extraData.tier = { tierId, cap } (cap = the tier's total spots). A seat without a tier (an
+// invited / complimentary seat) only counts against the event total.
+const joinTier = extraData.tier && extraData.tier.tierId ? extraData.tier : null;
+if (joinTier && !guardEnabled) {
+  throw new Error('A tiered join needs a capacity limit');
+}
 if (guardEnabled) {
-  const reserved = await this._reserveSeats(eventObjectId, normalizedOccurrenceStart, guestsCount, capacityLimit);
+  const reserved = await this._reserveSeats(eventObjectId, normalizedOccurrenceStart, guestsCount, capacityLimit, joinTier);
   if (!reserved) {
     const err = new Error('Event is full. All spots have been booked.');
     err.code = 'EVENT_FULL';
@@ -73,11 +79,15 @@ try {
     occurrenceEnd: normalizedOccurrenceEnd,
     guestsCount: guestsCount,
     guestInfo: Array.isArray(extraData.guestInfo) ? extraData.guestInfo : [],
+    // Tiered event: which tier every seat of this party belongs to (guests added later add to this map)
+    ...(joinTier ? { primaryTierId: joinTier.tierId, tierSeats: { [joinTier.tierId]: guestsCount } } : {}),
     joinedAt: now,
   });
 } catch (insertErr) {
   // Insert failed (e.g. unique-index duplicate join) → release the seat we reserved.
-  if (guardEnabled) await this._releaseSeats(eventObjectId, normalizedOccurrenceStart, guestsCount);
+  if (guardEnabled) {
+    await this._releaseSeats(eventObjectId, normalizedOccurrenceStart, guestsCount, joinTier ? { [joinTier.tierId]: guestsCount } : null);
+  }
   throw insertErr;
 }
 
@@ -88,23 +98,92 @@ await Event.updateAttendeeCount(eventId, guestsCount);
 return result.insertedId;
   }
 
+  /** Tier ids end up inside Mongo field paths, so only plain ids are accepted. */
+  static _validTierId(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{3,40}$/.test(id);
+  }
+
+  /** Key of the per-occurrence counter document. */
+  static _occupancyKey(eventObjectId, normalizedOccurrenceStart) {
+    return `${eventObjectId.toString()}|${normalizedOccurrenceStart === null ? 'null' : normalizedOccurrenceStart}`;
+  }
+
+  /**
+   * The counter document for an occurrence: { reserved, tiers: { tierId: seatsSold } }, or null if none yet.
+   * One read by _id: this is what the event page uses for tier availability (no counting over the joins).
+   */
+  static async getOccupancy(eventObjectId, occurrenceStart = null) {
+    const db = getDB();
+    const eventObj = typeof eventObjectId === 'string' ? new ObjectId(eventObjectId) : eventObjectId;
+    return await db.collection('eventOccupancy').findOne({ _id: this._occupancyKey(eventObj, this.normalizeOccurrence(occurrenceStart)) });
+  }
+
+  /**
+   * (Re)build the counter document of an occurrence from the real joins. Used when a tiered event is created
+   * (so the event page always finds a counter) and when its date changes (the counter is keyed by date).
+   */
+  static async rebuildOccupancy(eventObjectId, occurrenceStart = null) {
+    const db = getDB();
+    const eventObj = typeof eventObjectId === 'string' ? new ObjectId(eventObjectId) : eventObjectId;
+    const occ = this.normalizeOccurrence(occurrenceStart);
+    const [reserved, tiers] = await Promise.all([
+      this.getParticipantCount(eventObj, occ),
+      this._countTierSeats(eventObj, occ),
+    ]);
+    await db.collection('eventOccupancy').updateOne(
+      { _id: this._occupancyKey(eventObj, occ) },
+      { $set: { reserved, tiers } },
+      { upsert: true }
+    );
+  }
+
+  /** Seats sold per tier, counted from the joins (used only to (re)build a missing counter). */
+  static async _countTierSeats(eventObjectId, normalizedOccurrenceStart) {
+    const db = getDB();
+    const rows = await db.collection('eventJoins').aggregate([
+      { $match: { eventId: eventObjectId, occurrenceStart: normalizedOccurrenceStart } },
+      { $project: { t: { $objectToArray: { $ifNull: ['$tierSeats', {}] } } } },
+      { $unwind: '$t' },
+      { $group: { _id: '$t.k', n: { $sum: '$t.v' } } },
+    ]).toArray();
+    const out = {};
+    rows.forEach((r) => { out[r._id] = r.n; });
+    return out;
+  }
+
   /**
    * Atomically reserve `guestsCount` seats for an occurrence, returning true if reserved
    * or false if it would exceed `capacityLimit`. Uses a per-occurrence counter document in
    * the `eventOccupancy` collection; the conditional `findOneAndUpdate` is atomic per
    * document, so concurrent callers can never reserve beyond capacity. The counter is
    * created lazily, seeded from the current real participant count.
+   *
+   * For a tiered event pass `tier = { tierId, cap }`: the SAME single-document update also checks and
+   * raises that tier's sold count, so the event total and the tier cap are enforced together.
    */
-  static async _reserveSeats(eventObjectId, normalizedOccurrenceStart, guestsCount, capacityLimit) {
+  static async _reserveSeats(eventObjectId, normalizedOccurrenceStart, guestsCount, capacityLimit, tier = null) {
     const db = getDB();
     const col = db.collection('eventOccupancy');
-    const key = `${eventObjectId.toString()}|${normalizedOccurrenceStart === null ? 'null' : normalizedOccurrenceStart}`;
+    const key = this._occupancyKey(eventObjectId, normalizedOccurrenceStart);
 
-    const incIfRoom = () => col.findOneAndUpdate(
-      { _id: key, reserved: { $lte: capacityLimit - guestsCount } },
-      { $inc: { reserved: guestsCount } },
-      { returnDocument: 'after' }
-    );
+    const tierId = tier && tier.tierId ? tier.tierId : null;
+    const tierCap = tier ? Number(tier.cap) : 0;
+    if (tierId) {
+      if (!this._validTierId(tierId)) throw new Error('Invalid tier id');
+      if (!(tierCap >= guestsCount)) return false; // the tier can never hold this many seats
+    }
+    const tierPath = tierId ? `tiers.${tierId}` : null;
+
+    const incIfRoom = () => {
+      const filter = { _id: key, reserved: { $lte: capacityLimit - guestsCount } };
+      const inc = { reserved: guestsCount };
+      if (tierId) {
+        // a missing counter for this tier counts as 0 sold
+        filter.$or = [{ [tierPath]: { $exists: false } }, { [tierPath]: { $lte: tierCap - guestsCount } }];
+        inc[tierPath] = guestsCount;
+      }
+      return col.findOneAndUpdate(filter, { $inc: inc }, { returnDocument: 'after' });
+    };
 
     // Fast path: counter exists and has room.
     let doc = await incIfRoom();
@@ -113,8 +192,15 @@ return result.insertedId;
     // Counter may not exist yet → seed it from the current real participant count.
     const current = await this.getParticipantCount(eventObjectId, normalizedOccurrenceStart);
     if (current + guestsCount > capacityLimit) return false; // already full
+    const seed = { _id: key, reserved: current + guestsCount };
+    if (tierId) {
+      const counts = await this._countTierSeats(eventObjectId, normalizedOccurrenceStart);
+      if ((counts[tierId] || 0) + guestsCount > tierCap) return false; // tier already full
+      counts[tierId] = (counts[tierId] || 0) + guestsCount;
+      seed.tiers = counts;
+    }
     try {
-      await col.insertOne({ _id: key, reserved: current + guestsCount });
+      await col.insertOne(seed);
       return true;
     } catch (e) {
       if (e.code === 11000) {
@@ -125,15 +211,22 @@ return result.insertedId;
     }
   }
 
-  /** Release previously-reserved seats for an occurrence (floored at 0). No-op if no counter. */
-  static async _releaseSeats(eventObjectId, normalizedOccurrenceStart, guestsCount) {
+  /**
+   * Release previously-reserved seats for an occurrence (floored at 0). No-op if no counter.
+   * `tierCounts` = { tierId: seats } releases those seats from their tiers too, in the same update.
+   */
+  static async _releaseSeats(eventObjectId, normalizedOccurrenceStart, guestsCount, tierCounts = null) {
     const db = getDB();
     const col = db.collection('eventOccupancy');
-    const key = `${eventObjectId.toString()}|${normalizedOccurrenceStart === null ? 'null' : normalizedOccurrenceStart}`;
-    await col.updateOne(
-      { _id: key },
-      [{ $set: { reserved: { $max: [0, { $subtract: [{ $ifNull: ['$reserved', 0] }, guestsCount] }] } } }]
-    );
+    const key = this._occupancyKey(eventObjectId, normalizedOccurrenceStart);
+    const set = { reserved: { $max: [0, { $subtract: [{ $ifNull: ['$reserved', 0] }, guestsCount] }] } };
+    Object.entries(tierCounts || {}).forEach(([tierId, n]) => {
+      const seats = Number(n) || 0;
+      if (seats > 0 && this._validTierId(tierId)) {
+        set[`tiers.${tierId}`] = { $max: [0, { $subtract: [{ $ifNull: [`$tiers.${tierId}`, 0] }, seats] }] };
+      }
+    });
+    await col.updateOne({ _id: key }, [{ $set: set }]);
   }
 
   /**
@@ -167,7 +260,7 @@ return result.insertedId;
       await Event.updateAttendeeCount(eventId, -seatsToFree);
       // Release the reserved seat(s) from the per-occurrence capacity counter (no-op if none).
       const occToRelease = (joinRecord && joinRecord.occurrenceStart !== undefined) ? joinRecord.occurrenceStart : normalizedOccurrenceStart;
-      await this._releaseSeats(eventObjectId, occToRelease, seatsToFree);
+      await this._releaseSeats(eventObjectId, occToRelease, seatsToFree, joinRecord && joinRecord.tierSeats);
     }
 
     return result.deletedCount > 0;
@@ -204,7 +297,7 @@ return result.insertedId;
       await Event.updateAttendeeCount(eventId, -seatsToFree);
       // Release the reserved seat(s) from the per-occurrence capacity counter (no-op if none).
       const occToRelease = (joinRecord && joinRecord.occurrenceStart !== undefined) ? joinRecord.occurrenceStart : normalizedOccurrenceStart;
-      await this._releaseSeats(eventObjectId, occToRelease, seatsToFree);
+      await this._releaseSeats(eventObjectId, occToRelease, seatsToFree, joinRecord && joinRecord.tierSeats);
     }
 
     return result.deletedCount > 0;
@@ -394,6 +487,8 @@ return result.insertedId;
         // guestsCount: how many seats this participant occupies (1 = just themselves)
         guestsCount: (joinRecord && joinRecord.guestsCount >= 1) ? joinRecord.guestsCount : 1,
         guestInfo: joinRecord?.guestInfo || [],
+        // Tiered event: seats this participant holds per tier, { tierId: seats } (null otherwise)
+        tierSeats: joinRecord?.tierSeats || null,
         // Active guests with ids, so an organiser can remove / edit one (additive field)
         guests: (joinRecord?.guests || [])
           .filter((g) => g.status === 'active')
@@ -593,6 +688,7 @@ static async getAllParticipantUserIds(eventObjectId, occurrenceStart = null) {
         status: 'active',
         addedAt: join.joinedAt || new Date(),
         legacy: true,
+        ...(join.primaryTierId ? { tierId: join.primaryTierId } : {}),
       });
     }
 
@@ -640,8 +736,12 @@ static async getAllParticipantUserIds(eventObjectId, occurrenceStart = null) {
 
     const capacityLimit = Number(opts.capacityLimit);
     const guardEnabled = Number.isFinite(capacityLimit) && capacityLimit > 0;
+    // Tiered event: opts.tier = { tierId, cap, maxPerPerson } (every seat of this booking is that tier)
+    const tier = opts.tier && opts.tier.tierId ? opts.tier : null;
+    const tierSeatCounts = tier ? { [tier.tierId]: seats } : null;
+    if (tier && !guardEnabled) throw new Error('A tiered add-on needs a capacity limit');
     if (guardEnabled) {
-      const reserved = await this._reserveSeats(eventObjectId, occ, seats, capacityLimit);
+      const reserved = await this._reserveSeats(eventObjectId, occ, seats, capacityLimit, tier);
       if (!reserved) {
         // A concurrent confirm of THIS booking (webhook + verifyPayment) may have just taken the seats: that is
         // "already applied", not "full" (reporting full would wrongly auto-refund a paid booking).
@@ -662,6 +762,7 @@ static async getAllParticipantUserIds(eventObjectId, occurrenceStart = null) {
       name: g.name ? String(g.name).trim() : null,
       phone: g.phone ? String(g.phone).trim() : null,
       pricePaid: g.pricePaid !== undefined ? g.pricePaid : null,
+      ...(tier ? { tierId: tier.tierId } : {}),
       status: 'active',
       addedAt: now,
     }));
@@ -669,27 +770,42 @@ static async getAllParticipantUserIds(eventObjectId, occurrenceStart = null) {
     let updated;
     try {
       // $literal: guest names are user input and must never be read as field paths / operators in a pipeline.
+      const joinFilter = { ...this._ledgerFilter(userObjectId, eventObjectId, occ), 'guests.bookingId': { $ne: bookingObjectId } };
+      const joinSet = {
+        guests: { $concatArrays: [{ $ifNull: ['$guests', []] }, { $literal: newGuests }] },
+        guestsCount: { $add: [{ $ifNull: ['$guestsCount', 1] }, seats] },
+      };
+      if (tier) {
+        if (!this._validTierId(tier.tierId)) throw new Error('Invalid tier id');
+        const path = `tierSeats.${tier.tierId}`;
+        joinSet[path] = { $add: [{ $ifNull: [`$${path}`, 0] }, seats] };
+        // per player, per event, per tier limit, checked in the same atomic update (a missing entry is 0)
+        const maxPer = Number(tier.maxPerPerson);
+        if (Number.isFinite(maxPer) && maxPer > 0) {
+          joinFilter.$or = [{ [path]: { $exists: false } }, { [path]: { $lte: maxPer - seats } }];
+        }
+      }
       updated = await col.findOneAndUpdate(
-        { ...this._ledgerFilter(userObjectId, eventObjectId, occ), 'guests.bookingId': { $ne: bookingObjectId } },
+        joinFilter,
         [
-          {
-            $set: {
-              guests: { $concatArrays: [{ $ifNull: ['$guests', []] }, { $literal: newGuests }] },
-              guestsCount: { $add: [{ $ifNull: ['$guestsCount', 1] }, seats] },
-            },
-          },
+          { $set: joinSet },
           { $set: { guestInfo: this._activeGuestInfoExpr() } },
         ],
         { returnDocument: 'after' }
       );
     } catch (err) {
-      if (guardEnabled) await this._releaseSeats(eventObjectId, occ, seats);
+      if (guardEnabled) await this._releaseSeats(eventObjectId, occ, seats, tierSeatCounts);
       throw err;
     }
 
     if (!updated) {
-      // Another caller applied this booking between our check and the update.
-      if (guardEnabled) await this._releaseSeats(eventObjectId, occ, seats);
+      // Either another caller applied this booking between our check and the update, or this player would
+      // go over the per-person limit of the tier (two add-ons racing).
+      if (guardEnabled) await this._releaseSeats(eventObjectId, occ, seats, tierSeatCounts);
+      const latest = await col.findOne(this._ledgerFilter(userObjectId, eventObjectId, occ));
+      if (latest && !(latest.guests || []).some((g) => g.bookingId && String(g.bookingId) === String(bookingObjectId))) {
+        return { applied: false, reason: 'tier_limit', join: latest };
+      }
       return { applied: false, reason: 'already_applied' };
     }
 
@@ -755,7 +871,13 @@ static async getAllParticipantUserIds(eventObjectId, occurrenceStart = null) {
     if (!before) return { removed: false };
 
     const guest = (before.guests || []).find((g) => g.guestId === gid) || null;
-    await this._releaseSeats(eventObjectId, occ, 1);
+    const guestTier = guest && guest.tierId && this._validTierId(guest.tierId) ? guest.tierId : null;
+    await this._releaseSeats(eventObjectId, occ, 1, guestTier ? { [guestTier]: 1 } : null);
+    if (guestTier) {
+      await col.updateOne({ _id: before._id }, [
+        { $set: { [`tierSeats.${guestTier}`]: { $max: [0, { $subtract: [{ $ifNull: [`$tierSeats.${guestTier}`, 0] }, 1] }] } } },
+      ]);
+    }
     const Event = require('./Event');
     await Event.updateAttendeeCount(eventId, -1);
     return { removed: true, guest, join: before };

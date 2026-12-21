@@ -45,6 +45,13 @@ class Booking {
       this.guestsCount = 0;
     }
     this.guestInfo = Array.isArray(data.guestInfo) ? data.guestInfo : [];
+    // Price tier (tiered events only): what the player picked and the price per seat BEFORE VAT at booking
+    // time. A snapshot, so editing the tier later never changes what this booking paid.
+    if (data.tierId) {
+      this.tierId = data.tierId;
+      this.tierName = data.tierName || null;
+      this.unitPrice = data.unitPrice !== undefined ? data.unitPrice : null;
+    }
     this.cancelledAt = data.cancelledAt || null;
     this.createdAt = data.createdAt || new Date();
     this.updatedAt = data.updatedAt || new Date();
@@ -136,7 +143,7 @@ class Booking {
     });
   }
 
-  static async findExactPendingBooking(userId, eventId, occurrenceStart, guestsCount) {
+  static async findExactPendingBooking(userId, eventId, occurrenceStart, guestsCount, tierId = null) {
     const db = getDB();
     const bookingsCollection = db.collection('bookings');
     
@@ -155,6 +162,8 @@ class Booking {
       kind: { $ne: 'addon' }, // a pending add-on must never be reused as a primary checkout
       occurrenceStart: occurrenceStart ? new Date(occurrenceStart).toISOString() : null,
       guestsCount: guestsCount || 1,
+      // a different tier is a different price: never reuse that checkout (null matches bookings with no tier)
+      tierId: tierId || null,
     });
   }
 

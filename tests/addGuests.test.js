@@ -358,6 +358,33 @@ describe('endpoints', () => {
     expect((await Payment.findById(addonPayment.paymentId)).refundAmount).toBe(200);
   });
 
+  it('refunds guests bought at a different price and tells the player the combined total', async () => {
+    // original booking: 1 seat at AED 2 (e.g. "Early Bird"); added guest: 1 seat at AED 3 (e.g. "Basic")
+    const party = await makeParty({ price: 2, guestsCount: 1 });
+    const { addon, payment: addonPayment } = await makeAddon(party, ['Tier Guest'], { price: 3 });
+    await svc.confirmAddOn(addon._id);
+    stripe().refunds.create.mockClear();
+
+    const res = await request(app)
+      .post(`/api/bookings/${party.booking.bookingId}/cancel`)
+      .set('Authorization', `Bearer ${party.token}`)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.refund.totalRefunded).toBe(5);
+    expect(res.body.data.addOns.refundedTotal).toBe(3);
+    expect((await Payment.findById(party.payment.paymentId)).refundAmount).toBe(2);
+    expect((await Payment.findById(addonPayment.paymentId)).refundAmount).toBe(3);
+    expect(refundCalls().map((c) => c[0].amount)).toContain(300);
+
+    // one refund notice with the whole amount (it used to say only AED 2, the original booking's part)
+    const notes = await getDB().collection('notifications').find({ recipientId: party.player._id, type: 'refund_initiated' }).toArray();
+    expect(notes).toHaveLength(1);
+    expect(notes[0].message).toContain('AED 5 ');
+    expect(notes[0].message).toContain('AED 2 for your booking + AED 3 for your added guests');
+    expect(notes[0].message).toContain('AED 0.25');
+  });
+
   it('cancelling an add-on removes only its guests', async () => {
     const party = await makeParty({ guestsCount: 2 });
     const { addon } = await makeAddon(party, ['A', 'B']);

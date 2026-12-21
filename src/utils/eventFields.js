@@ -170,6 +170,9 @@ const processEventData = (reqBody, organiserData = {}) => {
     // Capacity & Pricing
     eventMaxGuest: reqBody.eventMaxGuest ? parseInt(reqBody.eventMaxGuest) : null,
     eventPricePerGuest: reqBody.eventPricePerGuest !== undefined && reqBody.eventPricePerGuest !== null ? parseFloat(reqBody.eventPricePerGuest) : 0,
+    // Price tiers as the app sent them (JSON string or array). Undefined when not sent. They are validated and
+    // turned into the stored tiers by services/eventTiers.service.js, which also derives capacity and price.
+    pricingTiers: require('./pricingTiers').parseTiersInput(reqBody.pricingTiers),
     
     // Boolean flags
     IsPrivateEvent: isPrivateEvent,
@@ -343,6 +346,10 @@ const formatEventResponse = (event) => {
     eventLevelRestriction: event.eventLevelRestriction || null,
     eventMaxGuest: event.eventMaxGuest || null,
     eventPricePerGuest: event.eventPricePerGuest || 0,
+    // Price range for cards: one price for a single-price event, lowest to highest for a tiered one
+    hasTiers: !!event.hasTiers,
+    eventPriceMin: event.hasTiers ? event.eventPriceMin : (event.eventPricePerGuest || 0),
+    eventPriceMax: event.hasTiers ? event.eventPriceMax : (event.eventPricePerGuest || 0),
     IsPrivateEvent: event.IsPrivateEvent !== undefined ? event.IsPrivateEvent : false,
     eventOurGuestAllowed: event.eventOurGuestAllowed !== undefined ? event.eventOurGuestAllowed : false,
     eventApprovalReq: event.eventApprovalReq !== undefined ? event.eventApprovalReq : false,

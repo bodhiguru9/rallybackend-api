@@ -24,6 +24,7 @@ const PROJECTION = {
   eventDateTime: 1,
   eventLocation: 1,
   eventPricePerGuest: 1,
+  eventPriceMax: 1,
   gameJoinPrice: 1,
   eventMaxGuest: 1,
   eventApprovalReq: 1,
@@ -249,6 +250,8 @@ async function searchEvents({
       km: kmById.has(d._id.toString()) ? kmById.get(d._id.toString()) : null,
       location: d.eventLocation || null,
       price: unitPrice(d),
+      // tiered event: the highest tier price too (price above is the lowest, eventPricePerGuest)
+      priceMax: d.eventPriceMax > unitPrice(d) ? d.eventPriceMax : null,
       spotsLeft: hasCap ? Math.max(0, max - booked) : null,
       full: hasCap && booked >= max,
       needsApproval: d.eventApprovalRequired === true || d.eventApprovalReq === true,

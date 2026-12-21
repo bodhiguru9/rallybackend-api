@@ -19,6 +19,7 @@ const GuestAddRequest = require('../models/GuestAddRequest');
 const Waitlist = require('../models/Waitlist');
 const promoRedemption = require('./promoRedemption.service');
 const pricingService = require('./pricing.service');
+const pricingTiers = require('../utils/pricingTiers');
 const guestNotify = require('./guestNotification.service');
 const { findEventById } = require('../utils/eventHelper');
 const { calculateSeatRefund, calculateRemainingRefund, toCents } = require('../utils/refundHelper');
@@ -131,8 +132,13 @@ function occurrenceEnded(booking, event) {
   return !!endTime && new Date() > endTime;
 }
 
-/** Throws unless `seats` more seats can be added right now. Returns the spots snapshot. */
-async function assertCanAdd(ctx, seats) {
+/**
+ * Throws unless `seats` more seats can be added right now. Returns the spots snapshot.
+ * Tiered event + `tierId`: also checks that tier (on sale, room, the player's per-person limit) and leaves it
+ * on `ctx.tier`. Without a `tierId` only the event total is checked (the approval request is made before a
+ * tier is chosen; paying always needs one).
+ */
+async function assertCanAdd(ctx, seats, tierId = null) {
   const { booking, event } = ctx;
   if (event.eventOurGuestAllowed === false) {
     throw new GuestError(400, 'GUESTS_NOT_ALLOWED', 'The organiser does not allow guests for this event');
@@ -150,16 +156,23 @@ async function assertCanAdd(ctx, seats) {
   if (seats > available) {
     throw new GuestError(400, 'NOT_ENOUGH_SPOTS', `Only ${available} spot(s) available. You are trying to add ${seats}.`, { spotsInfo });
   }
+  if (tierId && pricingTiers.hasTiers(event)) {
+    const occupancy = await EventJoin.getOccupancy(event._id, booking.occurrenceStart);
+    const held = (ctx.join && ctx.join.tierSeats && Number(ctx.join.tierSeats[String(tierId)])) || 0;
+    // a TierError is answered with its own code by the controller (respondIfPromoError)
+    ctx.tier = pricingTiers.resolveTierForBooking(event, tierId, seats, { occupancy, held });
+  }
   return spotsInfo;
 }
 
 /** Server quote for `seats` more seats (event price x seats, promo codes, VAT) at the CURRENT price. */
-function quoteAddOn(ctx, userId, seats, codes) {
+function quoteAddOn(ctx, userId, seats, codes, tierId = null) {
   return pricingService.quoteDetailed({
     targetType: 'event',
     eventId: ctx.event._id,
     occurrenceStart: ctx.booking.occurrenceStart,
     guestsCount: seats,
+    tierId,
     userId,
     codes,
   });
@@ -295,6 +308,7 @@ async function applyToJoin(booking, payment = null) {
       primaryBookingId: primary._id,
       guests: (booking.guestInfo || []).map((g) => ({ name: g.name, phone: g.phone || g.contact || null, pricePaid: null })),
       capacityLimit: event ? maxGuestOf(event) : undefined,
+      ...pricingTiers.tierJoinOption(event, booking),
     });
   } catch (err) {
     if (err.code === 'EVENT_FULL') {
@@ -302,6 +316,10 @@ async function applyToJoin(booking, payment = null) {
         `Your payment was successful, but "${(event && event.eventName) || 'the event'}" filled up before the guests were added. We have refunded your payment automatically.`);
     }
     throw err;
+  }
+  if (res.reason === 'tier_limit') {
+    return autoRefundAddOn(booking, payment || (await findPaymentForBooking(booking)), 'Per-person ticket limit reached',
+      'Your payment for added guests could not be applied because it would go over the per-person limit for that ticket, so we refunded it automatically.');
   }
   if (res.reason === 'no_join') {
     return autoRefundAddOn(booking, payment || (await findPaymentForBooking(booking)), 'You are no longer part of this event',
@@ -327,6 +345,8 @@ async function notifyAdded(booking, join) {
  * @returns {Promise<null | { booking: Object, outcome: Object }>}
  */
 async function addGuestsForFreeApproval({ request, event, primary }) {
+  // A tiered event is always paid and the player picks the tier when paying: nothing is added for free here
+  if (pricingTiers.hasTiers(event)) return null;
   const ctx = { booking: primary, event };
   const { quote } = await quoteAddOn(ctx, request.userId, request.seats, []);
   if (Math.round(quote.finalAmount * 100) > 0) return null;
@@ -577,7 +597,7 @@ async function cancelPendingAddOn(addon) {
  */
 async function cancelAddOns({ primary, event, mode = 'player' }) {
   const addons = await Booking.findAddonsByParent(primary._id, ['pending', 'booked']);
-  const out = { count: addons.length, refundedTotal: 0, details: [] };
+  const out = { count: addons.length, refundedTotal: 0, vatRetainedTotal: 0, details: [] };
 
   // an unanswered / unused approval is void once the party is gone
   const open = await GuestAddRequest.findOpen(primary.userId, primary.eventId, primary.occurrenceStart);
@@ -632,7 +652,9 @@ async function cancelAddOns({ primary, event, mode = 'player' }) {
             });
             await giveBackPromo(addon._id, 'booking_cancelled');
             detail.refunded = calc.refundAmount;
+            detail.vatRetained = calc.vatAmount;
             out.refundedTotal = Math.round((out.refundedTotal + calc.refundAmount) * 100) / 100;
+            out.vatRetainedTotal = Math.round((out.vatRetainedTotal + calc.vatAmount) * 100) / 100;
           } else {
             await Payment.markRefundFailed(payment.paymentId || payment._id, result.error);
             detail.message = result.error;
@@ -697,7 +719,15 @@ async function buildPartyOverview(primary, event = null) {
   const maxGuest = ev ? maxGuestOf(ev) : 0;
   const occupied = ev ? await EventJoin.getParticipantCount(ev._id, primary.occurrenceStart) : 0;
 
+  // Tiered event: the tiers a guest can be added in right now (ready to render, with this player's own limit)
+  let tiers = null;
+  if (ev && pricingTiers.hasTiers(ev)) {
+    const occupancy = await EventJoin.getOccupancy(ev._id, primary.occurrenceStart);
+    tiers = pricingTiers.buildPublicTiers(ev, occupancy, new Date(), join && join.tierSeats);
+  }
+
   return {
+    ...(tiers ? { tiers } : {}),
     guestsCount: join ? join.guestsCount || 1 : primary.guestsCount || 1,
     guests: guests.map((g) => ({ guestId: g.guestId, name: g.name || null, phone: g.phone || null, bookingId: g.bookingId ? String(g.bookingId) : null, addedAt: g.addedAt || null })),
     addOns: activeAddons.map((a, i) => ({

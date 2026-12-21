@@ -43,7 +43,7 @@ function eventLine(e, now) {
   const details = [
     shortPlace(e.location),
     typeof e.km === 'number' ? formatKm(e.km) : '',
-    e.price > 0 ? `AED ${e.price}` : 'Free',
+    e.price > 0 ? (e.priceMax ? `AED ${e.price}-${e.priceMax}` : `AED ${e.price}`) : 'Free',
     spotsText(e),
     e.registrationClosed ? 'Registration closed' : '',
     e.needsApproval ? 'Approval needed' : '',

@@ -15,6 +15,7 @@ const EventJoin = require('../../models/EventJoin');
 const User = require('../../models/User');
 const stripe = require('stripe');
 const { findEventById } = require('../../utils/eventHelper');
+const pricingTiers = require('../../utils/pricingTiers');
 const { validateAgeForEvent } = require('../../utils/ageRestriction');
 const { 
   sendBookingConfirmedNotification, 
@@ -138,7 +139,7 @@ const bookEvent = async (req, res, next) => {
 
     // Normalize event price across old/new schemas
     const eventPrice = Number(event?.gameJoinPrice ?? event?.eventPricePerGuest ?? 0);
-    const safeEventPrice = Number.isNaN(eventPrice) ? 0 : eventPrice;
+    let safeEventPrice = Number.isNaN(eventPrice) ? 0 : eventPrice;
 
     // Fetch user (used later too) and enforce age restriction before any booking/payment
     const user = await User.findById(userId);
@@ -197,6 +198,30 @@ const bookEvent = async (req, res, next) => {
       });
     }
 
+    // Tiered event: the player books ONE tier. It must be on sale, have room for the party, and keep the
+    // player within the tier's per-person limit. (Nothing is reserved here: seats are taken when payment is
+    // confirmed, with the same atomic counter, so the cap can never be exceeded.)
+    let selectedTier = null;
+    if (pricingTiers.hasTiers(event)) {
+      try {
+        const occupancy = await EventJoin.getOccupancy(event._id, occurrenceStart);
+        selectedTier = pricingTiers.resolveTierForBooking(
+          event,
+          req.body.tierId || req.query.tierId || null,
+          safeGuestsCount,
+          { occupancy }
+        );
+      } catch (tierError) {
+        if (respondIfPromoError(res, tierError)) return;
+        throw tierError;
+      }
+      safeEventPrice = selectedTier.price;
+    }
+    const tierFields = pricingTiers.tierSnapshot(selectedTier) || {};
+    const tierJoinFields = selectedTier
+      ? { tier: { tierId: selectedTier.tierId, cap: selectedTier.spots, maxPerPerson: selectedTier.maxPerPerson } }
+      : {};
+
     // Enforce spot capacity: currentOccupied + safeGuestsCount must not exceed eventMaxGuest
     const maxGuest = event.eventMaxGuest !== undefined ? event.eventMaxGuest : (event.gameSpots || 0);
     const currentOccupied = await EventJoin.getParticipantCount(event._id, occurrenceStart);
@@ -249,7 +274,7 @@ const bookEvent = async (req, res, next) => {
 
     // Skip reuse for Apple Pay — old PaymentIntents may have setup_future_usage
     // which is incompatible with Apple Pay tokens.
-    const existingPendingBooking = await Booking.findExactPendingBooking(userId, event._id, occurrenceStart, safeGuestsCount);
+    const existingPendingBooking = await Booking.findExactPendingBooking(userId, event._id, occurrenceStart, safeGuestsCount, selectedTier ? selectedTier.tierId : null);
 
     // The player changed their promo codes since the pending booking was created: close it and start fresh
     if (existingPendingBooking && !sameCodeSet(existingPendingBooking, promoCodesRequested)) {
@@ -394,6 +419,7 @@ const bookEvent = async (req, res, next) => {
         eventId: event._id,
         occurrenceStart,
         guestsCount: safeGuestsCount,
+        tierId: selectedTier ? selectedTier.tierId : null,
         userId,
         codes: promoCodesRequested,
         excludeBookingId: existingPendingBooking ? existingPendingBooking._id : null,
@@ -445,6 +471,7 @@ const bookEvent = async (req, res, next) => {
       organiserFundedDiscount: promoFields.organiserFundedDiscount,
       guestsCount: safeGuestsCount,
       guestInfo: guestInfo,
+      ...tierFields,
       bookedAt: isFreeEvent ? new Date() : null,
     };
 
@@ -484,6 +511,7 @@ const bookEvent = async (req, res, next) => {
           guestsCount: safeGuestsCount,
           guestInfo: guestInfo,
           capacityLimit: maxGuest,
+          ...tierJoinFields,
         });
       } catch (joinError) {
         await promoRedemption.release({ bookingId: booking._id }, 'join_failed');
@@ -515,6 +543,7 @@ const bookEvent = async (req, res, next) => {
           vatAmount: promoFields.vatAmount,
           rallyFundedDiscount: promoFields.rallyFundedDiscount,
           organiserFundedDiscount: promoFields.organiserFundedDiscount,
+          ...tierFields,
           stripePaymentIntentId: `free_${booking.bookingId}`, // synthetic: keeps the unique index happy; not a Stripe id
           paymentMethod: 'promo_free',
           status: 'success',
@@ -707,6 +736,7 @@ const bookEvent = async (req, res, next) => {
       rallyFundedDiscount: promoFields.rallyFundedDiscount,
       organiserFundedDiscount: promoFields.organiserFundedDiscount,
       stripePaymentIntentId: paymentIntent.id,
+      ...tierFields,
       status: 'pending',
       metadata: metadata,
     };

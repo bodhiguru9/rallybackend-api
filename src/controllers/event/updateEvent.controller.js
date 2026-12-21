@@ -3,6 +3,7 @@ const User = require('../../models/User');
 const { validateEvent } = require('../../validators/event.validator');
 const { uploadEventMedia } = require('../../middleware/eventUpload');
 const { findEventById, validateEventId } = require('../../utils/eventHelper');
+const eventTiersService = require('../../services/eventTiers.service');
 const { processEventData, formatEventResponse, coordinatesToClear } = require('../../utils/eventFields');
 const { applyEventSelections } = require('../../utils/eventSelections');
 const fs = require('fs');
@@ -229,6 +230,18 @@ const updateEvent = async (req, res, next) => {
         updateData.eventVideo = video.location; // Also update new field name
       }
 
+      // Price tiers: validated and applied here. For a tiered event the capacity and price come from the tiers,
+      // and tiers can not be added or removed once the event has bookings (see services/eventTiers.service.js).
+      delete updateData.pricingTiers;
+      try {
+        await eventTiersService.applyTiersToUpdate(event, updateData, req.body.pricingTiers);
+      } catch (tierError) {
+        if (tierError instanceof eventTiersService.EventTiersError) {
+          return res.status(400).json({ success: false, error: tierError.errors, code: tierError.code });
+        }
+        throw tierError;
+      }
+
       // Check if there's anything to update
       if (Object.keys(updateData).length === 0) {
         return res.status(400).json({
@@ -261,6 +274,9 @@ const updateEvent = async (req, res, next) => {
       });
 
       const updated = await Event.updateById(eventObjectId, updateData);
+      if (updated && Array.isArray(updateData.pricingTiers) && updateData.pricingTiers.length > 0) {
+        await eventTiersService.rememberTiers(organiserId, updateData.pricingTiers);
+      }
 
       if (!updated) {
         // Provide more detailed error information
@@ -303,6 +319,10 @@ const updateEvent = async (req, res, next) => {
               { $or: [{ eventId: eventObjectId }, { eventId: event.eventId }] },
               { $set: { occurrenceStart: newStartIso, occurrenceEnd: newEndIso } }
             );
+            // The seat counter is keyed by the event date: a tiered event gets one for its new date
+            if (Array.isArray(updatedEvent.pricingTiers) && updatedEvent.pricingTiers.length > 0) {
+              await require('../../models/EventJoin').rebuildOccupancy(updatedEvent._id, newStartIso);
+            }
           } else {
             // For recurring events:
             // 1. Update joins/bookings that matched exact old start

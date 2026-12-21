@@ -20,7 +20,10 @@ const { e, formatDateTime, renderTags, renderAvatar, formatPrice,
 
 module.exports = function eventDetailTemplate({ event, timeZone = null }) {
   const price = event.eventPricePerGuest || event.gameJoinPrice || 0;
-  const priceFormatted = formatPrice(price);
+  // A tiered event shows "From <lowest price>" (the lowest price is already in eventPricePerGuest)
+  const priceFormatted = event.hasTiers && event.eventPriceMax > price && formatPrice(price)
+    ? `From ${formatPrice(price)}`
+    : formatPrice(price);
   const spotsBooked = event.participantsCount || (event.participants || []).length || 0;
   const totalSpots  = event.eventMaxGuest || event.gameSpots || 0;
   const spotsAvailable = Math.max(0, totalSpots - spotsBooked);

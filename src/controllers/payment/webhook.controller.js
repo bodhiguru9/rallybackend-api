@@ -8,6 +8,7 @@ const EventJoin = require('../../models/EventJoin');
 const User = require('../../models/User');
 const Notification = require('../../models/Notification');
 const { findEventById } = require('../../utils/eventHelper');
+const pricingTiers = require('../../utils/pricingTiers');
 const EventJoinRequest = require('../../models/EventJoinRequest');
 const addGuestsService = require('../../services/addGuests.service');
 const { getDB } = require('../../config/database');
@@ -200,6 +201,7 @@ const handlePaymentIntentSucceeded = async (paymentIntent) => {
               guestsCount: existingBooking.guestsCount || 1,
               guestInfo: existingBooking.guestInfo || [],
               capacityLimit: maxGuest,
+              ...pricingTiers.tierJoinOption(eventDoc, existingBooking),
             }
           );
 
@@ -294,6 +296,7 @@ const handlePaymentIntentSucceeded = async (paymentIntent) => {
             discountAmount: payment.discountAmount,
             finalAmount: payment.finalAmount,
             promoCode: payment.promoCode,
+            ...(payment.tierId ? { tierId: payment.tierId, tierName: payment.tierName || null, unitPrice: payment.unitPrice !== undefined ? payment.unitPrice : null } : {}),
             bookedAt: new Date(),
           };
 
@@ -310,6 +313,7 @@ const handlePaymentIntentSucceeded = async (paymentIntent) => {
                 guestsCount: bookingData.guestsCount || 1,
                 guestInfo: bookingData.guestInfo || [],
                 capacityLimit: maxGuest,
+                ...pricingTiers.tierJoinOption(event, bookingData),
               }
             );
 

@@ -5,7 +5,8 @@
  * purchasePackage. The price is always loaded server-side; no client amount is trusted.
  *
  * Rules (promo-code-plan.md section 4.1):
- *   base      = (gameJoinPrice ?? eventPricePerGuest) x guests, or packagePrice
+ *   base      = tier price x guests when the event has price tiers (tierId required, see utils/pricingTiers.js),
+ *               else (gameJoinPrice ?? eventPricePerGuest) x guests, or packagePrice
  *   discount  = capped at base; percentage codes honour maxDiscountAmount; rounded to 2 dp
  *   VAT       = 5% of the EVENT PRICE (originalAmount), not of the discounted price: round(base x 5%, 2).
  *               A booking that ends up free (subtotal 0) has no VAT. final = subtotal + VAT
@@ -15,7 +16,9 @@ const { ObjectId } = require('mongodb');
 const { getDB } = require('../config/database');
 const PromoCode = require('../models/PromoCode');
 const Package = require('../models/Package');
+const EventJoin = require('../models/EventJoin');
 const { findEventById } = require('../utils/eventHelper');
+const pricingTiers = require('../utils/pricingTiers');
 
 const VAT_RATE = 0.05;
 // Stripe rejects AED charges below this (final amount including VAT)
@@ -126,8 +129,13 @@ function buildTotals(base, codes) {
   };
 }
 
-/** The target's price, owner and sports, loaded from the database. */
-async function loadTarget({ targetType, eventId, packageId, guestsCount }) {
+/**
+ * The target's price, owner and sports, loaded from the database.
+ * For a tiered event the price is the chosen tier's price; `tierId` is required (TIER_REQUIRED otherwise).
+ * `confirming` = a paid booking is being confirmed: the saved tier is honoured, the early-bird window and the
+ * "has room" check are skipped (the atomic seat reservation still enforces the cap).
+ */
+async function loadTarget({ targetType, eventId, packageId, guestsCount, tierId, occurrenceStart, userId, confirming }) {
   if (targetType === 'package') {
     const pkg = packageId ? await Package.findById(packageId) : null;
     if (!pkg) {
@@ -149,6 +157,40 @@ async function loadTarget({ targetType, eventId, packageId, guestsCount }) {
     throw new PromoError('NOT_APPLICABLE', 'Event not found');
   }
   const guests = Number.isInteger(guestsCount) && guestsCount >= 1 ? guestsCount : 1;
+
+  // Price tiers are checked BEFORE gameJoinPrice / eventPricePerGuest, which only mirror the lowest tier
+  if (pricingTiers.hasTiers(event)) {
+    let tier;
+    try {
+      const occ = EventJoin.normalizeOccurrence(occurrenceStart || event.eventDateTime || null);
+      const occupancy = confirming ? null : await EventJoin.getOccupancy(event._id, occ);
+      const join = userId && !confirming ? await EventJoin.getJoin(userId, event._id, occ) : null;
+      const held = (join && join.tierSeats && Number(join.tierSeats[String(tierId)])) || 0;
+      tier = pricingTiers.resolveTierForBooking(event, tierId, guests, {
+        occupancy,
+        held,
+        checkWindow: !confirming,
+        checkRoom: !confirming,
+      });
+    } catch (tierError) {
+      if (tierError instanceof pricingTiers.TierError) {
+        throw new PromoError(tierError.code, tierError.message);
+      }
+      throw tierError;
+    }
+    return {
+      targetType: 'event',
+      organiserId: event.creatorId,
+      sports: event.eventSports || [],
+      targetId: event._id,
+      base: round2(tier.price * guests),
+      guests,
+      event,
+      tier,
+      pkg: null,
+    };
+  }
+
   const unit = Number(event.gameJoinPrice ?? event.eventPricePerGuest ?? 0);
   return {
     targetType: 'event',
@@ -158,6 +200,7 @@ async function loadTarget({ targetType, eventId, packageId, guestsCount }) {
     base: (Number.isNaN(unit) ? 0 : unit) * guests,
     guests,
     event,
+    tier: null,
     pkg: null,
   };
 }

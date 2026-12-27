@@ -238,8 +238,10 @@ async function searchEvents({
   if (page.length === 0) return { total: matching.length, capped, anyCoords, events: [] };
 
   const counts = await batchParticipantCounts(page.map((d) => d._id), buildOccurrenceMap(page));
-  // Same host the app's share button uses (ENV.RALLY_WEB_BASE_URL) and the backend's /event/:id page lives on
-  const baseUrl = (process.env.APP_BASE_URL || process.env.RALLY_WEB_BASE_URL || 'https://backend2.rallysports.ae').replace(/\/+$/, '');
+  // Same host the app's share button uses (ENV.RALLY_WEB_BASE_URL) and the backend's /event/:id page lives on.
+  // Deliberately not APP_BASE_URL: production sets that to rallysports.ae for other features, and the app only
+  // claims deep links on backend2.rallysports.ae.
+  const baseUrl = (process.env.WHATSAPP_EVENT_LINK_BASE || process.env.RALLY_WEB_BASE_URL || 'https://backend2.rallysports.ae').replace(/\/+$/, '');
 
   const events = page.map((d) => {
     const max = Number(d.eventMaxGuest);

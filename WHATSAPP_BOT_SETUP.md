@@ -53,7 +53,7 @@ The webhook answers Twilio immediately and replies afterwards through the Messag
    | `WHATSAPP_AGENT_DAILY_LIMIT` | default 60: OpenAI-using messages per person per day (taps are free and uncounted) |
    | `TWILIO_API_KEY`, `TWILIO_API_SECRET` | optional; used for the typing indicator if set, otherwise the SID/token |
    | `WHATSAPP_TYPING=off` | turns the typing indicator off |
-   | `APP_BASE_URL` | event links; falls back to `RALLY_WEB_BASE_URL`, then `https://backend2.rallysports.ae` (what the app share button uses) |
+   | `WHATSAPP_EVENT_LINK_BASE` | optional; event links. Falls back to `RALLY_WEB_BASE_URL`, then `https://backend2.rallysports.ae` (what the app share button uses and the only host the app claims deep links on). `APP_BASE_URL` is deliberately ignored: production sets it to `rallysports.ae` for the share-link API and waitlist messages |
 
 2. **Create the templates once** (13 of them: lists of 1-10 items, quick replies of 1-3 buttons). They are
    session-only message types, so they need no WhatsApp approval.

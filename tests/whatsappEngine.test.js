@@ -139,6 +139,24 @@ describe('greeting and sport list', () => {
 });
 
 describe('a sport, its organisers and paging', () => {
+  test('event links ignore APP_BASE_URL (production sets it to rallysports.ae for other features)', async () => {
+    const saved = { app: process.env.APP_BASE_URL, link: process.env.WHATSAPP_EVENT_LINK_BASE };
+    try {
+      process.env.APP_BASE_URL = 'https://rallysports.ae';
+      delete process.env.WHATSAPP_EVENT_LINK_BASE;
+      let [spec] = await bot().tap(`sport:${S}`);
+      expect(spec.body).toMatch(/https:\/\/backend2\.rallysports\.ae\/event\/E88/);
+      expect(spec.body).not.toMatch(/https:\/\/rallysports\.ae\/event/);
+
+      process.env.WHATSAPP_EVENT_LINK_BASE = 'https://links.example.test/';
+      [spec] = await bot().tap(`sport:${S}`);
+      expect(spec.body).toContain('https://links.example.test/event/E88');
+    } finally {
+      if (saved.app === undefined) delete process.env.APP_BASE_URL; else process.env.APP_BASE_URL = saved.app;
+      if (saved.link === undefined) delete process.env.WHATSAPP_EVENT_LINK_BASE; else process.env.WHATSAPP_EVENT_LINK_BASE = saved.link;
+    }
+  });
+
   test('tapping a sport shows the soonest three with links, and navigation buttons', async () => {
     const b = bot();
     const [spec] = await b.tap(`sport:${S}`);

@@ -237,16 +237,19 @@ const getAllCommunities = async (req, res, next) => {
       usersCollection.countDocuments(communityQuery),
       usersCollection
         .find(communityQuery)
+        .project({ userId: 1, profilePic: 1, fullName: 1, communityName: 1 })
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(perPage)
         .toArray(),
     ]);
 
-    // Get all event IDs for only these paginated organisers
+    // Get all event IDs for only these paginated organisers.
+    // Load only the fields used below: full event documents made this endpoint time out.
     const organiserIds = organisers.map((o) => o._id);
     const allEvents = await eventsCollection
       .find({ creatorId: { $in: organiserIds } })
+      .project({ creatorId: 1, eventStatus: 1, eventSports: 1, gameCategory: 1 })
       .toArray();
 
     // Group events by creator
@@ -262,34 +265,21 @@ const getAllCommunities = async (req, res, next) => {
       eventIdsByCreator.get(creatorId).push(event._id);
     });
 
-    // Get total attendees for all events in bulk
+    // Attendee count and joined users for every event, in one query
     const allEventIds = allEvents.map((e) => e._id);
-    const attendeesByEventMap = new Map();
+    const joinsByEventMap = new Map();
 
     if (allEventIds.length > 0) {
-      const attendeesByEvent = await eventJoinsCollection
+      const joinsByEvent = await eventJoinsCollection
         .aggregate([
           { $match: { eventId: { $in: allEventIds } } },
-          { $group: { _id: '$eventId', count: { $sum: 1 } } },
+          { $group: { _id: '$eventId', count: { $sum: 1 }, userIds: { $addToSet: '$userId' } } },
         ])
         .toArray();
 
-      attendeesByEvent.forEach((ae) => {
-        attendeesByEventMap.set(ae._id.toString(), ae.count);
+      joinsByEvent.forEach((joins) => {
+        joinsByEventMap.set(joins._id.toString(), joins);
       });
-    }
-
-    // Get total members (distinct users) per organiser
-    const distinctUsersByCreator = new Map();
-    for (const [creatorId, eventIds] of eventIdsByCreator.entries()) {
-      if (eventIds.length > 0) {
-        const distinctUsers = await eventJoinsCollection.distinct('userId', {
-          eventId: { $in: eventIds }
-        });
-        distinctUsersByCreator.set(creatorId, distinctUsers.length);
-      } else {
-        distinctUsersByCreator.set(creatorId, 0);
-      }
     }
 
     // Format paginated organisers with required fields and metrics
@@ -301,11 +291,17 @@ const getAllCommunities = async (req, res, next) => {
       const totalEvents = events.filter(e => e.eventStatus !== 'cancelled').length;
 
       let totalAttendees = 0;
+      // Members are distinct users across all of this organiser's events.
+      // The key keeps the stored type, so values are told apart as MongoDB's distinct() does.
+      const memberKeys = new Set();
       eventIds.forEach((eventId) => {
-        totalAttendees += attendeesByEventMap.get(eventId.toString()) || 0;
+        const joins = joinsByEventMap.get(eventId.toString());
+        if (!joins) return;
+        totalAttendees += joins.count;
+        joins.userIds.forEach((userId) => memberKeys.add(`${typeof userId}:${userId}`));
       });
-      
-      const totalMembers = distinctUsersByCreator.get(organiserIdStr) || 0;
+
+      const totalMembers = memberKeys.size;
 
       // Extract all sports from events (eventSports field)
       const sportsSet = new Set();
